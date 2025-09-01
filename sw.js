@@ -1,0 +1,4 @@
+// sw.js — minimal
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
+self.addEventListener('fetch', () => {}); // no caching; just enables update bumps

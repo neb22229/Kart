@@ -1,0 +1,1915 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
+<title>ZTap-Arena — Merged Build</title>
+<style>
+  html,body{margin:0;height:100%;background:#06080f;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#e6f0ff}
+  canvas{display:block;width:100vw;height:100vh;touch-action:none;cursor:crosshair}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+/* ===== Merged from ztap-v9-chunk1.zip ===== */
+// ====== Chunk 1 ======
+// Canvas setup, game state, utils, backdrop init
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d', { alpha:false });
+const isMobile = /Mobi|Android|iPhone/i.test(navigator.userAgent);
+let W=1,H=1,DPR=1,UIS=1;
+function resize(){
+  const vw = Math.max(1, document.documentElement.clientWidth || innerWidth || 320);
+  const vh = Math.max(1, document.documentElement.clientHeight || innerHeight || 240);
+  DPR = isMobile ? Math.min(2, (window.devicePixelRatio||1)) : (window.devicePixelRatio||1);
+  W = (vw*DPR)|0; H = (vh*DPR)|0;
+  canvas.width=W; canvas.height=H;
+  canvas.style.width=vw+'px'; canvas.style.height=vh+'px';
+  UIS = Math.min(1, Math.max(0.8, Math.min(vw,vh)/720));
+  initBackdrop();
+}
+addEventListener('resize', resize, {passive:true});
+
+// ===== Game state =====
+const state={
+  time:0, shake:0, hitstop:0,
+  score:0, displayScore:0, scorePulse:0,
+  lives:3, wave:1, gameOver:false,
+  enemies:[], bullets:[], enemyShots:[],
+  stars:[], nebula:[], galaxies:[], comets:[],
+  trails:[], ripples:[], floaters:[], particles:[], powerups:[],
+  lastSpawn:0, spawnDelay:650, waveTarget:12, spawned:0,
+  lastShot:0, shootDelay:380,
+  activePointers:new Set(), lastTapTime:0, lastTapX:0, lastTapY:0,
+  bombs:1, invuln:0,
+  spreadLevel:0, hasteTimer:0,
+  mult:1, multTimer:0, multCap:3, geomCapReached:false,
+  banner:{text:'',t:0},
+  joy:{ active:false, ox:0, oy:0, x:0, y:0, a:0, t:0 },
+  cometTimer: 0,
+  bgPulse: 0,
+  combo:0, comboTimeMs:0, comboBest:0,
+  magnet:0,
+  tookHitThisWave:false
+};
+const player={ x:0,y:0, tx:0,ty:0, r:16, speed:0.38, color:'#00ffcc' };
+
+// ===== Utils =====
+const rand=(a,b)=>a+Math.random()*(b-a);
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+function segHitsCircle(x1,y1,x2,y2,cx,cy,r){
+  const dx=x2-x1, dy=y2-y1; const a=dx*dx+dy*dy;
+  if(a===0){ return Math.hypot(cx-x1, cy-y1) <= r; }
+  let t=((cx-x1)*dx + (cy-y1)*dy)/a; if(t<0) t=0; else if(t>1) t=1;
+  const px=x1 + dx*t, py=y1 + dy*t; return Math.hypot(px-cx,py-cy) <= r;
+}
+function drawStar(x,y,points,outerR,innerR,rot){
+  ctx.beginPath(); rot=rot||-Math.PI/2; const step=Math.PI/points;
+  for(let i=0;i<points*2;i++){
+    const r=(i%2===0? outerR:innerR);
+    const a=rot+i*step; const sx=x+Math.cos(a)*r, sy=y+Math.sin(a)*r;
+    i?ctx.lineTo(sx,sy):ctx.moveTo(sx,sy);
+  }
+  ctx.closePath();
+}
+
+// ===== Backdrop init =====
+function initBackdrop(){
+  const starCount=Math.max(90,Math.floor((W*H)/11000)); const stars=[];
+  for(let i=0;i<starCount;i++) stars.push({x:Math.random()*W,y:Math.random()*H,z:Math.random()<0.6?0.5:1,tw:Math.random()*6});
+  state.stars=stars;
+
+  const N = [];
+  const base = [
+    {x:W*0.30,y:H*0.35,r:120*DPR,color:'rgba(100,160,255,0.10)'},
+    {x:W*0.72,y:H*0.62,r:160*DPR,color:'rgba(100,160,255,0.08)'},
+  ];
+  [...base].forEach((n,i)=>{ N.push({x:n.x,y:n.y,r:n.r,baseR:n.r, color:n.color, phase:rand(0,Math.PI*2), speed:rand(0.0007,0.0012)}); });
+  state.nebula = N;
+
+  const G=[];
+  const makeGalaxy=(z)=>({
+    x: rand(W*0.15, W*0.85), y: rand(H*0.15, H*0.85),
+    z, rot: rand(0,Math.PI*2), rotSpeed: rand(0.0002,0.0005),
+    rx: rand(160,260)*DPR, ry: rand(80,160)*DPR,
+    hue: rand(180,330)
+  });
+  G.push(makeGalaxy(0.35)); G.push(makeGalaxy(0.6));
+  state.galaxies = G;
+
+  state.cometTimer = rand(12000, 22000);
+}
+
+
+/* ===== Merged from ztap-v9-chunk2-fixed.zip ===== */
+// ====== Chunk 2 (fixed) ======
+// Background draw, spawns, FX helpers, input, bomb, waves, partial update
+
+// ---- Background ----
+function waveGradient(){ return ['#0b1020','#05070a']; }
+function drawBackground(){
+  const pulse = Math.max(0, state.bgPulse||0); const boost = 1 + 0.5*pulse;
+  const [c0,c1] = waveGradient();
+  const g=ctx.createRadialGradient(W/2,H/2,0,W/2,H/2,Math.max(W,H)/1.05);
+  g.addColorStop(0, c0); g.addColorStop(0.55, '#0f1730'); g.addColorStop(1, c1);
+  ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+
+  // galaxies
+  for(const gal of state.galaxies||[]){
+    gal.rot = (gal.rot||0) + (gal.rotSpeed||0.0003)*16;
+    const parx=(player.x-W/2)*0.00025*(gal.z*60), pary=(player.y-H/2)*0.00025*(gal.z*60);
+    const x=((gal.x+parx)%W+W)%W, y=((gal.y+pary)%H+H)%H;
+    ctx.save(); ctx.translate(x,y); ctx.rotate(gal.rot); ctx.scale(gal.rx,gal.ry);
+    const rg=ctx.createRadialGradient(0,0,0,0,0,1);
+    const h=gal.hue;
+    rg.addColorStop(0,`hsla(${h},80%,70%,${0.12*boost})`);
+    rg.addColorStop(0.4,`hsla(${(h+40)%360},90%,60%,${0.09*boost})`);
+    rg.addColorStop(1,'hsla(0,0%,0%,0)');
+    ctx.fillStyle=rg; ctx.beginPath(); ctx.arc(0,0,1,0,Math.PI*2); ctx.fill(); ctx.restore();
+  }
+
+  // nebula shimmer
+  ctx.save(); ctx.globalCompositeOperation='lighter';
+  for(let i=0;i<(state.nebula||[]).length;i++){
+    const n=state.nebula[i];
+    const r = n.baseR * (1.1 + 0.2*Math.sin((state.time*(n.speed||0.001))+n.phase));
+    const grd=ctx.createRadialGradient(n.x,n.y,0,n.x,n.y,r);
+    grd.addColorStop(0, n.color); grd.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle=grd; ctx.beginPath(); ctx.arc(n.x,n.y,r*1.15,0,Math.PI*2); ctx.fill();
+  }
+  ctx.restore();
+
+  // stars
+  ctx.save(); ctx.globalAlpha=0.98;
+  for(const s of state.stars||[]){
+    const r=(s.z===1?1.9:1.1)*DPR;
+    ctx.beginPath(); ctx.arc(s.x,s.y,r,0,Math.PI*2);
+    ctx.fillStyle=s.z===1?'#20508a':'#153252'; ctx.fill();
+  }
+  ctx.restore();
+}
+
+// ---- Spawning ----
+function pickEnemyType(){
+  const w=state.wave; const pool=[];
+  const push=(t,n)=>{for(let i=0;i<n;i++) pool.push(t)};
+  push('grunt',8);
+  if(w>=2) push('weaver', Math.min(5, 1+Math.floor(w/2)));
+  if(w>=3) push('charger',Math.min(3,Math.floor((w-2)/2)));
+  if(w>=4) push('orbiter',Math.min(3,Math.floor((w-3)/2)));
+  if(w>=5) push('shooter',Math.min(2,Math.floor((w-4)/2)));
+  return pool[(Math.random()*pool.length)|0]||'grunt';
+}
+function spawnEnemy(forceType){
+  const m=24*DPR; const edge=(Math.random()*4)|0; let x,y;
+  if(edge===0){x=rand(m,W-m);y=-m;} else if(edge===1){x=W+m;y=rand(m,H-m);}
+  else if(edge===2){x=rand(m,W-m);y=H+m;} else {x=-m;y=rand(m,H-m);}
+  let type=forceType||pickEnemyType();
+  const common={x,y,t:0, alive:true, type, color:'#7a4cff'};
+  if(type==='grunt') state.enemies.push({...common,r:12*DPR,speed:rand(0.08,0.12)*DPR});
+  else if(type==='weaver') state.enemies.push({...common,r:11*DPR,speed:rand(0.08,0.11)*DPR,sway:rand(0.003,0.006),phase:rand(0,Math.PI*2),tail:[],color:'#ff7ad1'});
+  else if(type==='orbiter') state.enemies.push({...common,r:12*DPR,angle:rand(0,Math.PI*2),radius:rand(70,110)*DPR,color:'#7affd1'});
+  else if(type==='charger') state.enemies.push({...common,r:12*DPR,speed:0.09*DPR,phase:'aim',wind:320,vx:0,vy:0,dashSpeed:0.5*DPR,color:'#ff6b6b'});
+  else if(type==='shooter') state.enemies.push({...common,r:12*DPR,speed:0.06*DPR,desired:rand(160,220)*DPR,fireCD:rand(700,1000),color:'#6bffb0'});
+  state.spawned++;
+}
+
+// ---- FX helpers ----
+function addFloater(x,y,text){ state.floaters.push({x,y,text,a:1,vy:-0.05*DPR}); }
+function addBurst(x,y,n=16,color='#6bbcff'){
+  for(let i=0;i<n;i++){
+    const a=Math.random()*Math.PI*2, s=rand(0.6,2.0)*DPR;
+    state.particles.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,r:rand(1,3)*DPR,a:1,col:color});
+  }
+}
+function dropBanner(text){ state.banner.text=text; state.banner.t=1400; }
+function killImpact(x,y){ state.hitstop=Math.max(state.hitstop,60); state.ripples.push({x,y,r:10*DPR,max:100*DPR,a:0.9}); }
+function spawnPowerup(type,x,y){ state.powerups.push({type,x,y,t:0,r:11*DPR,a:1}); }
+
+// ---- Combat ----
+function getNearestEnemy(){ let best=Infinity, pick=null; for(const e of state.enemies){ if(!e.alive) continue; const d=Math.hypot(e.x-player.x,e.y-player.y); if(d<best){best=d; pick=e;} } return pick; }
+function shoot(now){
+  const haste= state.hasteTimer>0 ? 0.65 : 1;
+  if(now-state.lastShot < state.shootDelay*haste) return;
+  const e=getNearestEnemy(); if(!e) return;
+  const dx=e.x-player.x, dy=e.y-player.y; const base=Math.atan2(dy,dx), speed=8*DPR;
+  const level=state.spreadLevel;
+  const angles= level===0?[0]:(level===1?[-0.12,0,0.12]:[-0.21,-0.09,0,0.09,0.21]);
+  for(const off of angles){
+    const a=base+off;
+    state.bullets.push({x:player.x,y:player.y, px:player.x,py:player.y, vx:Math.cos(a)*speed, vy:Math.sin(a)*speed, r:3*DPR, life:900});
+  }
+  state.lastShot=now;
+}
+function detonateBomb(){
+  if(state.bombs<=0||state.gameOver) return;
+  state.bombs--;
+  let killed = 0;
+  for(const e of state.enemies){
+    if(e.alive){
+      e.alive = false;
+      addBurst(e.x,e.y, (e.type==='charger'||e.type==='shooter'||e.type==='orbiter') ? 28 : 18, e.color||'#6bbcff');
+      state.score += 10*state.mult;
+      killed++;
+    }
+  }
+  state.enemyShots.length = 0;
+  state.shake += Math.min(24*DPR, 8*DPR + killed*0.7*DPR);
+  killImpact(player.x,player.y);
+  addFloater(player.x,player.y,'BOMB!');
+  try{ if(navigator.vibrate) navigator.vibrate([15,35,15]); }catch(_){}
+  state.bgPulse = 1.0;
+}
+
+// ---- Input ----
+canvas.addEventListener('pointerdown',e=>{
+  const rect=canvas.getBoundingClientRect();
+  const px=clamp((e.clientX-rect.left)*DPR,0,W);
+  const py=clamp((e.clientY-rect.top)*DPR,0,H);
+  if(state.gameOver){ boot(); return; }
+  state.activePointers.add(e.pointerId);
+  player.tx=px; player.ty=py;
+  if(state.activePointers.size>=2 && state.bombs>0){ detonateBomb(); return; }
+  const now=performance.now();
+  const dt=now-state.lastTapTime;
+  const near=Math.hypot(px-state.lastTapX,py-state.lastTapY)<20*DPR;
+  if(dt<300 && near && state.bombs>0){ detonateBomb(); }
+  state.lastTapTime=now; state.lastTapX=px; state.lastTapY=py;
+  state.magnet=Math.min(1,(state.magnet||0)+0.25);
+},{passive:true});
+canvas.addEventListener('pointermove',e=>{
+  if(!state.activePointers.has(e.pointerId)) return;
+  const rect=canvas.getBoundingClientRect();
+  const px=clamp((e.clientX-rect.left)*DPR,0,W);
+  const py=clamp((e.clientY-rect.top)*DPR,0,H);
+  player.tx=px; player.ty=py;
+},{passive:true});
+canvas.addEventListener('pointerup',e=>{
+  state.activePointers.delete(e.pointerId);
+},{passive:true});
+canvas.addEventListener('pointercancel',e=>{
+  state.activePointers.delete(e.pointerId);
+},{passive:true});
+
+// ---- Waves ----
+function nextWave(){
+  if(!state.tookHitThisWave){
+    const bonus = 50 + 10*state.wave;
+    state.score += bonus;
+    addFloater(W/2, H*0.45, `FLAWLESS +${bonus}`);
+    try{ if(navigator.vibrate) navigator.vibrate([10,60,10]); }catch(_){}
+  }
+  state.tookHitThisWave=false;
+  state.wave++; state.waveTarget+=5; state.spawned=0; state.lastSpawn=0;
+  state.spawnDelay=Math.max(260,state.spawnDelay*0.9);
+  state.shootDelay=Math.max(300,state.shootDelay*0.96);
+  dropBanner(`Wave ${state.wave}`);
+  if(state.wave>=2){ spawnEnemy('weaver'); }
+}
+
+// ---- Partial Update (continues in Chunk 3) ----
+function update(dt,now){
+  const ts=(state.hitstop>0||state.gameOver)?0.25:1; state.hitstop=Math.max(0,state.hitstop-dt);
+  state.time += dt*ts;
+  state.displayScore += (state.score-state.displayScore)*0.18;
+  state.invuln=Math.max(0,state.invuln-dt);
+  state.hasteTimer=Math.max(0,state.hasteTimer-dt);
+
+  // Stars twinkle
+  for(const s of state.stars){ s.tw+=dt*0.01; }
+
+  // Player trail & motion
+  state.trails.push({x:player.x,y:player.y,r:player.r,a:0.5});
+  state.trails=state.trails.filter(t=>(t.a-=0.02)>0);
+  const dxp=player.tx-player.x, dyp=player.ty-player.y, lp=Math.hypot(dxp,dyp);
+  if(lp>0.1){ const step=Math.min(lp,player.speed*dt*ts); player.x+=(dxp/lp)*step; player.y+=(dyp/lp)*step; }
+
+  // Spawns
+  state.lastSpawn+=dt*ts;
+  if(state.spawned<state.waveTarget && state.lastSpawn>state.spawnDelay){ spawnEnemy(); state.lastSpawn=0; }
+
+  // Enemies
+  for(const e of state.enemies){
+    if(!e.alive) continue; e.px=e.x; e.py=e.y; e.t+=dt*ts;
+    if(e.type==='grunt'){
+      const dx=player.x-e.x, dy=player.y-e.y, l=Math.hypot(dx,dy)||1; e.x+=(dx/l)*e.speed*dt*ts; e.y+=(dy/l)*e.speed*dt*ts;
+    } else if(e.type==='weaver'){
+      const dx=player.x-e.x, dy=player.y-e.y, l=Math.hypot(dx,dy)||1; const nx=dx/l, ny=dy/l; const sx=-ny, sy=nx;
+      const wiggle=Math.sin(e.t*(e.sway||0.004)+e.phase)*0.8; e.x+=(nx*e.speed+sx*e.speed*wiggle)*dt*ts; e.y+=(ny*e.speed+sy*e.speed*wiggle)*dt*ts;
+      e.tail=e.tail||[]; const last=e.tail[e.tail.length-1];
+      if(!last || Math.hypot(e.x-last.x,e.y-last.y)>2.5*DPR){ e.tail.push({x:e.x,y:e.y}); if(e.tail.length>40) e.tail.shift(); }
+    } else if(e.type==='orbiter'){
+      e.angle=(e.angle||0)+0.0028*dt*ts; e.x=player.x+Math.cos(e.angle)*e.radius; e.y=player.y+Math.sin(e.angle)*e.radius;
+    } else if(e.type==='charger'){
+      if(e.phase==='aim'){
+        const dx=player.x-e.x,dy=player.y-e.y,l=Math.hypot(dx,dy)||1; e.x+=(dx/l)*e.speed*dt*ts; e.y+=(dy/l)*e.speed*dt*ts; e.wind-=dt*ts;
+        if(e.wind<=0){ const dx2=player.x-e.x,dy2=player.y-e.y,L=Math.hypot(dx2,dy2)||1; e.vx=(dx2/L)*e.dashSpeed; e.vy=(dy2/L)*e.dashSpeed; e.phase='dash'; e.dashT=260; }
+      } else { e.x+=e.vx*dt*ts; e.y+=e.vy*dt*ts; e.dashT-=dt*ts; if(e.dashT<=0){ e.phase='aim'; e.wind=380; } }
+    } else if(e.type==='shooter'){
+      const dx=player.x-e.x,dy=player.y-e.y,l=Math.hypot(dx,dy)||1; const nx=dx/l,ny=dy/l; let mx=0,my=0; const ideal=e.desired; const d=l;
+      if(d<ideal*0.9){ mx-=nx*e.speed*dt*ts; my-=ny*e.speed*dt*ts; }
+      else if(d>ideal*1.1){ mx+=nx*e.speed*dt*ts; my+=ny*e.speed*dt*ts; }
+      else { mx+=-ny*e.speed*0.6*dt*ts; my+=nx*e.speed*0.6*dt*ts; }
+      e.x+=mx; e.y+=my; e.fireCD-=dt*ts;
+      if(e.fireCD<=0){ const sx=(dx/l)*2.6*DPR, sy=(dy/l)*2.6*DPR; state.enemyShots.push({x:e.x,y:e.y,vx:sx,vy:sy,r:3*DPR,life:1800}); e.fireCD=rand(700,1100); }
+    }
+    // Enemy touches player
+    if(Math.hypot(e.x-player.x,e.y-player.y) < (e.r+player.r)){
+      if(state.invuln<=0){
+        e.alive=false; addBurst(player.x,player.y,20,e.color||'#6bbcff'); state.shake=8*DPR;
+        state.enemyShots.length=0; state.enemies.length=0;
+        state.lives--; state.tookHitThisWave=true;
+        if(state.lives>0){ player.x=W/2; player.y=H/2; player.tx=player.x; player.ty=player.y; state.invuln=2500; addFloater(player.x,player.y,'-1 LIFE'); }
+        else { state.gameOver=true; dropBanner('GAME OVER'); }
+      }
+    }
+  }
+
+  // (Bullets, enemy shots, powerups, particles continue in Chunk 3)
+}
+
+
+/* ===== Merged from ztap-v9-chunk3.zip ===== */
+// ====== Chunk 3 ======
+// Bullets & collisions, powerups, particles, draw, boot
+
+// ---- Bullets ----
+for (const b of state.bullets){ b.px=b.x; b.py=b.y; b.x+=b.vx; b.y+=b.vy; b.life-=16; }
+state.bullets = state.bullets.filter(b=>b.life>0 && b.x>-50 && b.x<W+50 && b.y>-50 && b.y<H+50);
+
+// Bullet vs enemies
+for (const b of state.bullets){
+  if(b.life<=0) continue;
+  for (const e of state.enemies){
+    if(!e.alive) continue;
+    const R = e.r + b.r + 1.5*DPR;
+    const hit = (
+      segHitsCircle(b.px,b.py,b.x,b.y, e.x,e.y, R) ||
+      segHitsCircle(b.px,b.py,b.x,b.y, (e.px||e.x), (e.py||e.y), R) ||
+      segHitsCircle(b.px,b.py,b.x,b.y, ((e.x+(e.px||e.x))*0.5), ((e.y+(e.py||e.y))*0.5), R)
+    );
+    if(hit){
+      e.alive=false; b.life=0;
+      state.score+=10*state.mult; state.scorePulse=1;
+      addBurst(e.x,e.y, (e.type==='charger'||e.type==='shooter'||e.type==='orbiter')?28:16, e.color||'#6bbcff');
+      addFloater(e.x,e.y,'+'+(10*state.mult));
+      state.shake+= (e.type==='charger'||e.type==='shooter'||e.type==='orbiter')?6*DPR:3*DPR;
+
+      // combo
+      state.combo = (state.combo||0) + 1;
+      state.comboBest = Math.max(state.comboBest||0, state.combo);
+      state.comboTimeMs = 1800;
+      if(state.combo % 5 === 0){ addFloater(e.x, e.y, `COMBO x${state.combo}`); try{ if(navigator.vibrate) navigator.vibrate(10); }catch(_){} state.shake += 2*DPR; }
+      state.score += Math.floor(state.combo * 0.3);
+
+      // drops
+      const roll=Math.random(); const allowGeom=!state.geomCapReached && state.mult<state.multCap;
+      const geomCount=state.powerups.filter(p=>p.type==='geom').length;
+      if(allowGeom && geomCount<3 && roll<0.28){ spawnPowerup('geom',e.x,e.y);}
+      else if(e.type==='charger'||e.type==='shooter'||e.type==='orbiter'){
+        if(roll < 0.06){ spawnPowerup('bomb',e.x,e.y);}
+        else if(roll < 0.12){ spawnPowerup('shield',e.x,e.y);}
+        else if(roll < 0.18){ spawnPowerup('spread',e.x,e.y);}
+        else if(roll < 0.24){ spawnPowerup('haste',e.x,e.y);}
+      } else {
+        if(roll < 0.03){ spawnPowerup('spread',e.x,e.y);}
+      }
+      if(e.type==='charger'||e.type==='shooter'||e.type==='orbiter') killImpact(e.x,e.y);
+      break;
+    }
+  }
+}
+
+// ---- Enemy shots ----
+for(const s of state.enemyShots){ s.x+=s.vx; s.y+=s.vy; s.life-=16; }
+for(const s of state.enemyShots){
+  // graze
+  const d = Math.hypot(s.x - player.x, s.y - player.y);
+  const inner = player.r + (s.r||0) + 1;
+  const outer = player.r + 10*DPR;
+  if(!s._grazed && d > inner && d < outer){
+    addFloater(player.x, player.y, '+1 GRAZE'); state.score += 1;
+    if(state.combo===0) state.combo = 1; state.comboTimeMs = Math.max(state.comboTimeMs||0, 900);
+    state.particles.push({x:player.x, y:player.y, vx:0, vy:0, r:1.5*DPR, a:0.8, col:'#7cc3ff'});
+    s._grazed = true;
+  }
+  // hit
+  if(Math.hypot(s.x-player.x,s.y-player.y)<s.r+player.r){
+    if(state.invuln<=0){
+      s.life=0; state.lives--; state.tookHitThisWave=true; state.combo=0; state.comboTimeMs=0;
+      addBurst(player.x,player.y,18,'#ff9b9b'); state.shake=8*DPR; state.scorePulse=1;
+      state.enemyShots.length=0; state.enemies.length=0;
+      if(state.lives>0){ player.x=W/2; player.y=H/2; player.tx=player.x; player.ty=player.y; state.invuln=2500; addFloater(player.x,player.y,'-1 LIFE'); }
+      else { state.gameOver=true; dropBanner('GAME OVER'); }
+    } else { s.life=0; }
+  }
+}
+state.enemyShots = state.enemyShots.filter(s=>s.life>0 && s.x>-60 && s.x<W+60 && s.y>-60 && s.y<H+60);
+
+// ---- Powerups ----
+for(const p of state.powerups){ p.t+=16; p.y += Math.sin(p.t*0.003)*0.1*DPR; }
+if(state.powerups.length){
+  const basePull = 0.035*DPR;
+  const pull = basePull * (1 + (state.magnet||0)*3);
+  for(const p of state.powerups){
+    const dx = player.x - p.x, dy = player.y - p.y;
+    const d  = Math.hypot(dx, dy) || 1;
+    if(d < 260*DPR){ p.x += (dx/d)*pull*16; p.y += (dy/d)*pull*16; }
+  }
+}
+for(const p of state.powerups){
+  if(Math.hypot(p.x-player.x,p.y-player.y)<player.r+p.r){
+    if(p.type==='geom'){ state.mult=Math.min(state.multCap,state.mult+1); if(state.mult>=state.multCap){ state.geomCapReached=true; } state.multTimer=6000; addFloater(p.x,p.y,'x'+state.mult); state.scorePulse=1; }
+    else if(p.type==='bomb'){ state.bombs=Math.min(9,state.bombs+1); addFloater(p.x,p.y,'BOMB+'); }
+    else if(p.type==='shield'){ state.invuln=Math.max(state.invuln,2500); addFloater(p.x,p.y,'SHIELD'); }
+    else if(p.type==='spread'){ state.spreadLevel=Math.min(2,state.spreadLevel+1); addFloater(p.x,p.y,'SPREAD'); }
+    else if(p.type==='haste'){ state.hasteTimer=Math.max(state.hasteTimer,6000); addFloater(p.x,p.y,'HASTE'); }
+    else if(p.type==='hp'){ state.lives=Math.min(5,state.lives+1); addFloater(p.x,p.y,'LIFE+'); }
+    else if(p.type==='magnet'){ state.magnet=Math.min(1, (state.magnet||0)+0.5); addFloater(p.x,p.y,'MAGNET'); }
+    p.a=0;
+  }
+}
+state.powerups=state.powerups.filter(p=>p.a!==0);
+
+// ---- Particles, floaters, ripples ----
+for(const r of state.ripples){ r.r+=0.5*DPR; r.a-=0.01; } state.ripples=state.ripples.filter(r=>r.a>0);
+for(const p of state.particles){ p.x+=p.vx; p.y+=p.vy; p.a-=0.02; p.vx*=0.99; p.vy*=0.99; } state.particles=state.particles.filter(p=>p.a>0);
+for(const f of state.floaters){ f.y+=f.vy; f.a-=0.01; } state.floaters=state.floaters.filter(f=>f.a>0);
+
+// ---- Shooting, shake, wave end ----
+shoot(performance.now()); state.shake*=0.92;
+if(state.spawned>=state.waveTarget && state.enemies.every(e=>!e.alive)){ nextWave(); }
+
+// ===== Draw & boot will be defined next (Chunk 4) =====
+
+
+/* ===== Merged from ztap-v9-chunk4.zip ===== */
+// ====== Chunk 4 ======
+// draw(), helpers, and boot() single-RAF loop
+
+function drawJoystick(){ /* simple stub (optional visual in future chunks) */ }
+
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  drawBackground();
+
+  // trails
+  ctx.save();
+  ctx.globalCompositeOperation='lighter';
+  for(const t of state.trails){ ctx.globalAlpha=t.a; ctx.beginPath(); ctx.arc(t.x,t.y,t.r,0,Math.PI*2); ctx.fillStyle=player.color; ctx.fill(); }
+  ctx.restore();
+
+  // ripples
+  for(const r of state.ripples){ ctx.beginPath(); ctx.arc(r.x,r.y,r.r,0,Math.PI*2); ctx.strokeStyle=`rgba(255,255,255,${Math.max(0,r.a)})`; ctx.lineWidth=2*DPR; ctx.stroke(); }
+
+  // particles
+  ctx.save(); ctx.globalCompositeOperation='lighter';
+  for(const p of state.particles){ ctx.globalAlpha=p.a; ctx.beginPath(); ctx.arc(p.x,p.y,p.r,0,Math.PI*2); ctx.fillStyle=p.col||'#6bbcff'; ctx.fill(); }
+  ctx.restore();
+
+  // enemy weaver tails
+  for(const e of state.enemies){ if(e.type==='weaver' && e.tail){ ctx.save(); ctx.globalCompositeOperation='lighter'; ctx.shadowColor='#ff7ad1'; ctx.shadowBlur=10*DPR; for(let i=0;i<e.tail.length;i++){ const t=e.tail[i]; const a=i/(e.tail.length-1||1); const rSeg = (e.r*0.35) + (e.r*0.95)*a; ctx.globalAlpha=0.06 + 0.6*a; ctx.beginPath(); ctx.arc(t.x,t.y,rSeg,0,Math.PI*2); ctx.fillStyle='#ff7ad1'; ctx.fill(); } ctx.restore(); } }
+
+  // enemies
+  for(const e of state.enemies){
+    if(!e.alive) continue;
+    ctx.save(); ctx.shadowColor=e.color||'#7a4cff'; ctx.shadowBlur=12*DPR;
+    ctx.fillStyle=e.color||'#7a4cff'; ctx.beginPath(); ctx.arc(e.x,e.y,e.r,0,Math.PI*2); ctx.fill();
+    ctx.shadowBlur=0; ctx.strokeStyle='rgba(255,255,255,0.12)'; ctx.lineWidth=2*DPR; ctx.stroke(); ctx.restore();
+  }
+
+  // enemy shots
+  ctx.save(); ctx.globalCompositeOperation='lighter';
+  for(const s of state.enemyShots){ ctx.beginPath(); ctx.arc(s.x,s.y,s.r||3*DPR,0,Math.PI*2); ctx.fillStyle='#ff9b9b'; ctx.fill(); }
+  ctx.restore();
+
+  // powerups
+  for(const p of state.powerups){
+    ctx.save();
+    if(p.type==='geom'){ ctx.globalCompositeOperation='lighter'; ctx.translate(p.x,p.y); ctx.rotate(p.t*0.004); const r=p.r*(0.9+0.2*Math.sin(p.t*0.01)); ctx.beginPath(); for(let i=0;i<6;i++){ const a=-Math.PI/2 + i*Math.PI/3; const xx=Math.cos(a)*r, yy=Math.sin(a)*r; i?ctx.lineTo(xx,yy):ctx.moveTo(xx,yy);} ctx.closePath(); ctx.strokeStyle='#ffd866'; ctx.lineWidth=3*DPR; ctx.stroke(); ctx.globalCompositeOperation='source-over'; }
+    else if(p.type==='bomb'){ ctx.translate(p.x,p.y); ctx.rotate(p.t*0.005); ctx.beginPath(); ctx.moveTo(0,-p.r); ctx.lineTo(p.r,0); ctx.lineTo(0,p.r); ctx.lineTo(-p.r,0); ctx.closePath(); ctx.fillStyle='#ffae6b'; ctx.fill(); }
+    else if(p.type==='shield'){ ctx.beginPath(); ctx.arc(p.x,p.y,p.r*(0.9+0.2*Math.sin(p.t*0.01)),0,Math.PI*2); ctx.strokeStyle='#6bffea'; ctx.lineWidth=3*DPR; ctx.stroke(); }
+    else if(p.type==='spread'){ ctx.globalCompositeOperation='lighter'; drawStar(p.x,p.y,5,p.r*1.1,p.r*0.5,p.t*0.004); ctx.fillStyle='#ffd2ff'; ctx.shadowColor='#ff8cff'; ctx.shadowBlur=12*DPR; ctx.fill(); ctx.shadowBlur=0; ctx.globalCompositeOperation='source-over'; }
+    else if(p.type==='haste'){ ctx.globalCompositeOperation='lighter'; ctx.save(); ctx.translate(p.x,p.y); ctx.rotate(p.t*0.006); ctx.beginPath(); ctx.moveTo(-0.2*p.r, -0.5*p.r); ctx.lineTo(0.18*p.r, -0.1*p.r); ctx.lineTo(-0.05*p.r, -0.1*p.r); ctx.lineTo(0.25*p.r, 0.5*p.r); ctx.lineTo(-0.25*p.r, 0.1*p.r); ctx.lineTo(0, 0.1*p.r); ctx.closePath(); ctx.fillStyle='#7cc3ff'; ctx.shadowColor='#7cc3ff'; ctx.shadowBlur=12*DPR; ctx.fill(); ctx.restore(); ctx.globalCompositeOperation='source-over'; }
+    else if(p.type==='hp'){ ctx.beginPath(); ctx.arc(p.x,p.y,p.r,0,Math.PI*2); ctx.fillStyle='#ff6b6b'; ctx.fill(); ctx.fillStyle='#fff'; ctx.font=`${10*DPR}px system-ui`; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText('+', p.x, p.y); }
+    else if(p.type==='magnet'){ ctx.beginPath(); ctx.arc(p.x,p.y,p.r,0,Math.PI*2); ctx.strokeStyle='#7cc3ff'; ctx.lineWidth=3*DPR; ctx.stroke(); }
+    ctx.restore();
+  }
+
+  // bullets
+  ctx.save(); ctx.globalCompositeOperation='lighter';
+  for(const b of state.bullets){ ctx.beginPath(); ctx.moveTo(b.px,b.py); ctx.lineTo(b.x,b.y); ctx.strokeStyle='#9be0ff'; ctx.lineWidth=2*DPR; ctx.stroke(); ctx.beginPath(); ctx.arc(b.x,b.y,b.r,0,Math.PI*2); ctx.fillStyle='#e6f9ff'; ctx.fill(); }
+  ctx.restore();
+
+  // player
+  ctx.save(); ctx.shadowColor=player.color; ctx.shadowBlur=14*DPR; ctx.fillStyle=player.color; ctx.beginPath(); ctx.arc(player.x,player.y,player.r,0,Math.PI*2); ctx.fill(); ctx.shadowBlur=0; ctx.strokeStyle='rgba(255,255,255,0.15)'; ctx.lineWidth=2*DPR; ctx.stroke(); if(state.invuln>0){ ctx.beginPath(); ctx.setLineDash([6*DPR, 6*DPR]); ctx.arc(player.x,player.y,player.r+6*DPR,0,Math.PI*2); ctx.strokeStyle='rgba(107,255,234,0.9)'; ctx.lineWidth=2*DPR; ctx.stroke(); ctx.setLineDash([]); } ctx.restore();
+
+  // floaters
+  ctx.fillStyle='#fff'; ctx.textAlign='center';
+  for(const f of state.floaters){ const fs=(12*UIS*DPR + (1-f.a)*8*DPR); ctx.font=`${fs}px system-ui`; ctx.globalAlpha=f.a; ctx.fillText(f.text,f.x,f.y); }
+  ctx.globalAlpha=1;
+
+  // HUD: score + combo
+  const scoreColor = state.mult>=3 ? '#ffd866' : (state.mult===2 ? '#b0ff9b' : '#e6f0ff');
+  const baseFont = 26*UIS*DPR;
+  const multBoost = Math.max(0, state.mult-1);
+  const pulseScale = 1 + 0.12*state.scorePulse;
+  ctx.save();
+  ctx.translate(W/2, Math.max(14*UIS*DPR, 10*DPR));
+  ctx.scale(pulseScale*(1+0.22*multBoost), pulseScale*(1+0.22*multBoost));
+  ctx.font = `${baseFont}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  ctx.fillStyle = scoreColor; ctx.shadowColor = scoreColor; ctx.shadowBlur = (12 + 12*multBoost) * DPR;
+  ctx.fillText(Math.round(state.displayScore).toLocaleString(), 0, 0);
+  ctx.font=`${12*UIS*DPR}px system-ui`; ctx.fillStyle='rgba(230,240,255,0.85)';
+  const comboLine = state.combo>0 ? `Combo x${state.combo}` : `Best x${state.comboBest||0}`;
+  ctx.fillText(comboLine, 0, (26*UIS*DPR) + 4*DPR);
+  ctx.restore();
+
+  // HUD: lives pips (top-right)
+  const lifeX=W-16*DPR, lifeY=18*UIS*DPR; ctx.save(); ctx.textAlign='right';
+  for(let i=0;i<state.lives;i++){ ctx.beginPath(); ctx.arc(lifeX-i*18*DPR, lifeY, 6*DPR, 0, Math.PI*2); ctx.fillStyle='#ff6b6b'; ctx.fill(); }
+  ctx.restore();
+
+  // HUD: status line (bottom-left)
+  ctx.fillStyle='rgba(230,240,255,0.85)'; ctx.font=`${12*UIS*DPR}px system-ui`; ctx.textAlign='left';
+  ctx.fillText(`Wave ${state.wave}  x${state.mult}  • Bombs:${state.bombs}  • Spread:${state.spreadLevel}  • Haste:${state.hasteTimer>0?Math.ceil(state.hasteTimer/1000)+'s':'-'}`, 10*DPR, H-12*UIS*DPR);
+  if(state.invuln>0){ ctx.fillText(`Shield ${Math.ceil(state.invuln/1000)}s`, 10*DPR, H-28*UIS*DPR); }
+
+  // Banner + game over
+  if(state.banner.t>0){ state.banner.t-=16; const a=Math.max(0,Math.min(1,state.banner.t/1400)); ctx.globalAlpha=a; ctx.font=`${28*UIS*DPR}px system-ui`; ctx.textAlign='center'; ctx.fillText(state.banner.text, W/2, H/2); ctx.globalAlpha=1; }
+  if(state.gameOver){ ctx.font=`${16*UIS*DPR}px system-ui`; ctx.textAlign='center'; ctx.fillStyle='rgba(230,240,255,0.9)'; ctx.fillText('Tap to restart', W/2, H/2 + 28*UIS*DPR); }
+
+  drawJoystick();
+}
+
+let _rafId=0, _paused=false;
+document.addEventListener('visibilitychange',()=>{ _paused=document.hidden; });
+function showError(msg){ try{ ctx.setTransform(1,0,0,1,0,0); ctx.fillStyle='#220'; ctx.fillRect(0,0,W,H); ctx.fillStyle='#fbb'; ctx.fillText('⚠ '+String(msg).slice(0,200), 10*DPR, 20*DPR);}catch(_){} }
+addEventListener('error',e=>showError(e.message||e.error));
+addEventListener('unhandledrejection',e=>showError(e.reason));
+
+function boot(){
+  resize();
+  Object.assign(state, { time:0, shake:0, hitstop:0, score:0, displayScore:0, scorePulse:0, lives:3, wave:1, gameOver:false, lastSpawn:0, spawnDelay:650, waveTarget:12, spawned:0, lastShot:0, shootDelay:380, bombs:1, invuln:0, spreadLevel:0, hasteTimer:0, mult:1, multTimer:0, geomCapReached:false, banner:{text:'',t:0}, joy:{active:false,ox:0,oy:0,x:0,y:0,a:0,t:0}, cometTimer: Math.random()*8000+8000, bgPulse:0, combo:0, comboTimeMs:0, comboBest:0, magnet:0, tookHitThisWave:false });
+  state.enemies.length=0; state.bullets.length=0; state.enemyShots.length=0; state.trails.length=0; state.floaters.length=0; state.ripples.length=0; state.particles.length=0; state.powerups.length=0; state.comets.length=0;
+  player.r=16*DPR; player.speed=0.38*DPR; player.x=W/2; player.y=H/2; player.tx=player.x; player.ty=player.y;
+  dropBanner('Wave 1'); spawnEnemy(); spawnEnemy();
+
+  if(_rafId) cancelAnimationFrame(_rafId);
+  let last=performance.now();
+  function loop(now){
+    _rafId = requestAnimationFrame(loop);
+    if(_paused){ last=now; return; }
+    try{
+      const dt=Math.min(50, now-last);
+      last=now;
+      update(dt,now);
+      draw();
+    }catch(err){ showError(err); }
+  }
+  _rafId = requestAnimationFrame(loop);
+}
+boot();
+
+
+/* ===== Merged from ztap-v9-chunk5.zip ===== */
+// ====== Chunk 5 ======
+// Start overlay, Options menu (persistent), End-of-run panel, gear button, and input capture
+
+// --- Persistence helpers ---
+const STORE_SETTINGS_KEY = 'ZTAP_SETTINGS';
+const STORE_BEST_KEY     = 'ZTAP_BEST';
+
+function loadSettings(){
+  try{
+    const raw = localStorage.getItem(STORE_SETTINGS_KEY);
+    if(!raw) return { control:'both', aim:'auto', vibrate:true, mute:false };
+    const s = JSON.parse(raw);
+    return {
+      control: (s.control==='drag'||s.control==='tap'||s.control==='both')?s.control:'both',
+      aim: (s.aim==='auto'||s.aim==='dir')?s.aim:'auto',
+      vibrate: !!s.vibrate,
+      mute: !!s.mute
+    };
+  }catch(_){ return { control:'both', aim:'auto', vibrate:true, mute:false }; }
+}
+function saveSettings(s){
+  try{ localStorage.setItem(STORE_SETTINGS_KEY, JSON.stringify(s)); }catch(_){}
+}
+function getBest(){ try{ return +localStorage.getItem(STORE_BEST_KEY)||0; }catch(_){ return 0; } }
+function setBest(v){ try{ localStorage.setItem(STORE_BEST_KEY, String(v|0)); }catch(_){} }
+
+// --- UI state ---
+state.ui = {
+  start:true,
+  showOptions:false,
+  justRecordedBest:false,
+  settings: loadSettings(),
+  // rectangles in CSS px * DPR units
+  gearRect: {x:10*DPR, y:H-36*DPR, w:26*DPR, h:26*DPR},
+  btnRects: {}
+};
+
+// --- Haptics guard ---
+function vibrate(pattern){
+  if(!state.ui.settings.vibrate) return;
+  try{ if('vibrate' in navigator) navigator.vibrate(pattern); }catch(_){}
+}
+
+// --- Draw overlays on top of core draw() ---
+const __drawCore = draw;
+draw = function(){
+  __drawCore();
+
+  // Version tag already in DOM; overlays drawn here.
+  drawOptionsButton();
+  if(state.ui.start) drawStartOverlay();
+  if(state.gameOver) drawEndOverlay();
+};
+
+function drawOptionsButton(){
+  const r = state.ui.gearRect;
+  // update rect in case DPR changed
+  state.ui.gearRect = {x:10*DPR, y:H-36*DPR, w:26*DPR, h:26*DPR};
+  const rr = state.ui.gearRect;
+  ctx.save();
+  ctx.globalAlpha=0.8;
+  ctx.beginPath(); ctx.arc(rr.x+rr.w/2, rr.y+rr.h/2, rr.w*0.5, 0, Math.PI*2);
+  ctx.fillStyle='rgba(20,30,50,0.7)'; ctx.fill();
+  // simple gear glyph
+  ctx.translate(rr.x+rr.w/2, rr.y+rr.h/2);
+  ctx.strokeStyle='#8bbdff'; ctx.lineWidth=2*DPR;
+  for(let i=0;i<8;i++){ ctx.rotate(Math.PI/4); ctx.beginPath(); ctx.moveTo(6*DPR,0); ctx.lineTo(11*DPR,0); ctx.stroke(); }
+  ctx.beginPath(); ctx.arc(0,0,5*DPR,0,Math.PI*2); ctx.stroke();
+  ctx.restore();
+}
+
+function drawStartOverlay(){
+  const pad = 14*DPR;
+  ctx.save();
+  ctx.fillStyle='rgba(5,7,12,0.82)'; ctx.fillRect(0,0,W,H);
+  ctx.textAlign='center'; ctx.fillStyle='#e6f0ff';
+  ctx.font=`${28*DPR}px system-ui`; ctx.fillText('ZTap-Arena', W/2, H*0.28);
+  ctx.font=`${14*DPR}px system-ui`; ctx.fillText('Drag to move • Auto-aim • Double-tap or two-finger for Bomb', W/2, H*0.28 + 24*DPR);
+
+  // Buttons row bottom
+  const bw = 100*DPR, bh = 28*DPR, gap = 10*DPR, y = H - (bh + 14*DPR);
+  const x1 = W/2 - bw - gap - bw/2, x2 = W/2 - bw/2, x3 = W/2 + bw/2 + gap;
+  const rects = {
+    options: {x:x1, y:y, w:bw, h:bh},
+    store:   {x:x2, y:y, w:bw, h:bh},
+    board:   {x:x3, y:y, w:bw, h:bh}
+  };
+  state.ui.btnRects = rects;
+  ctx.fillStyle='rgba(40,60,100,0.55)';
+  for(const k of Object.keys(rects)){ const r = rects[k]; ctx.fillRect(r.x,r.y,r.w,r.h); }
+  ctx.fillStyle='#bfe1ff'; ctx.font=`${12*DPR}px system-ui`; ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillText('Options', rects.options.x+rects.options.w/2, rects.options.y+rects.options.h/2);
+  ctx.fillText('Store',   rects.store.x+rects.store.w/2,   rects.store.y+rects.store.h/2);
+  ctx.fillText('Leaderboard', rects.board.x+rects.board.w/2, rects.board.y+rects.board.h/2);
+
+  ctx.font=`${14*DPR}px system-ui`; ctx.fillStyle='#9bd4ff';
+  ctx.fillText('Touch to begin', W/2, H*0.65);
+  ctx.restore();
+}
+
+function drawEndOverlay(){
+  // record best once
+  if(!state.ui._bestRecorded){
+    const best = getBest();
+    if(state.score > best){ setBest(state.score); state.ui.justRecordedBest=true; }
+    state.ui._bestRecorded = true;
+  }
+  const bestNow = getBest();
+
+  ctx.save();
+  ctx.fillStyle='rgba(5,7,12,0.82)'; ctx.fillRect(0,0,W,H);
+  ctx.textAlign='center'; ctx.fillStyle='#e6f0ff';
+  ctx.font=`${26*DPR}px system-ui`; ctx.fillText('Run Over', W/2, H*0.32);
+  ctx.font=`${18*DPR}px system-ui`; ctx.fillText(`Score: ${state.score}`, W/2, H*0.32 + 28*DPR);
+  ctx.font=`${14*DPR}px system-ui`; ctx.fillText(`Best: ${bestNow}`, W/2, H*0.32 + 48*DPR);
+  if(state.ui.justRecordedBest){ ctx.fillStyle='#ffd866'; ctx.fillText('New Personal Best!', W/2, H*0.32 + 68*DPR); }
+
+  // Buttons: Restart / Options / Store / Leaderboard
+  const bw = 120*DPR, bh = 30*DPR, gap = 12*DPR, y = H*0.70;
+  const x1 = W/2 - bw - gap - bw/2, x2 = W/2 - bw/2, x3 = W/2 + bw/2 + gap;
+  const rects = {
+    restart: {x:x1, y:y, w:bw, h:bh},
+    options: {x:x2, y:y, w:bw, h:bh},
+    board:   {x:x3, y:y, w:bw, h:bh}
+  };
+  state.ui.endRects = rects;
+  ctx.fillStyle='rgba(40,60,100,0.55)';
+  for(const k of Object.keys(rects)){ const r = rects[k]; ctx.fillRect(r.x,r.y,r.w,r.h); }
+  ctx.fillStyle='#bfe1ff'; ctx.font=`${12*DPR}px system-ui`; ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillText('Restart', rects.restart.x+rects.restart.w/2, rects.restart.y+rects.restart.h/2);
+  ctx.fillText('Options', rects.options.x+rects.options.w/2, rects.options.y+rects.options.h/2);
+  ctx.fillText('Leaderboard', rects.board.x+rects.board.w/2, rects.board.y+rects.board.h/2);
+  ctx.restore();
+}
+
+// --- Options modal ---
+function drawOptionsModal(){
+  const Wm = Math.min(W*0.86, 360*DPR), Hm = Math.min(H*0.62, 320*DPR);
+  const x = (W - Wm)/2, y = (H - Hm)/2;
+  ctx.save();
+  ctx.fillStyle='rgba(8,12,22,0.92)'; ctx.fillRect(x,y,Wm,Hm);
+  ctx.strokeStyle='rgba(124,195,255,0.4)'; ctx.lineWidth=2*DPR; ctx.strokeRect(x,y,Wm,Hm);
+  ctx.fillStyle='#bfe1ff'; ctx.textAlign='left'; ctx.font=`${16*DPR}px system-ui`;
+  ctx.fillText('Options', x+14*DPR, y+24*DPR);
+
+  const s = state.ui.settings;
+  ctx.font=`${12*DPR}px system-ui`; ctx.fillStyle='#e6f0ff';
+
+  // Toggles & selectors
+  const row = (i)=> y + 54*DPR + i*36*DPR;
+  const label = (text, i)=>{ ctx.fillText(text, x+14*DPR, row(i)); };
+  const drawBox = (i, val)=>{
+    const bx = x + Wm - 120*DPR, by = row(i) - 10*DPR, bw = 100*DPR, bh = 20*DPR;
+    ctx.fillStyle='rgba(30,45,70,0.6)'; ctx.fillRect(bx,by,bw,bh);
+    ctx.fillStyle='#bfe1ff'; ctx.font=`${12*DPR}px system-ui`; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText(val, bx+bw/2, by+bh/2);
+    return {x:bx,y:by,w:bw,h:bh};
+  };
+
+  label('Control',0); state.ui.optControlRect = drawBox(0, s.control);
+  label('Aim',1);     state.ui.optAimRect     = drawBox(1, s.aim);
+  label('Vibrate',2); state.ui.optVibRect     = drawBox(2, s.vibrate? 'on':'off');
+  label('Mute',3);    state.ui.optMuteRect    = drawBox(3, s.mute? 'on':'off');
+
+  // Close button
+  const cbw=80*DPR, cbh=26*DPR; const cbx = x+Wm-cbw-14*DPR, cby=y+Hm-cbh-14*DPR;
+  state.ui.optCloseRect = {x:cbx,y:cby,w:cbw,h:cbh};
+  ctx.fillStyle='rgba(40,60,100,0.55)'; ctx.fillRect(cbx,cby,cbw,cbh);
+  ctx.fillStyle='#bfe1ff'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText('Close', cbx+cbw/2, cby+cbh/2);
+
+  ctx.restore();
+}
+
+// Layer options modal over everything if open
+const __drawOver = draw;
+draw = function(){
+  __drawOver();
+  if(state.ui.showOptions) drawOptionsModal();
+};
+
+// --- Input capture for UI (runs before core listeners) ---
+canvas.addEventListener('pointerdown', (e)=>{
+  const rect=canvas.getBoundingClientRect();
+  const px=clamp((e.clientX-rect.left)*DPR,0,W);
+  const py=clamp((e.clientY-rect.top)*DPR,0,H);
+
+  // Start overlay
+  if(state.ui.start){
+    // buttons
+    const r = state.ui.btnRects||{};
+    if(inRect(px,py,r.options)){ state.ui.showOptions=true; e.stopPropagation(); return; }
+    if(inRect(px,py,r.store)){ addFloater(W/2,H*0.5,'Store coming soon'); e.stopPropagation(); return; }
+    if(inRect(px,py,r.board)){ addFloater(W/2,H*0.5,'Leaderboard coming soon'); e.stopPropagation(); return; }
+    // anywhere else: begin
+    vibrate(8);
+    state.ui.start=false;
+    e.stopPropagation(); return;
+  }
+
+  // Game over overlay
+  if(state.gameOver){
+    const r = state.ui.endRects||{};
+    if(inRect(px,py,r.restart)){ vibrate(10); state.ui._bestRecorded=false; state.ui.justRecordedBest=false; boot(); e.stopPropagation(); return; }
+    if(inRect(px,py,r.options)){ state.ui.showOptions=true; e.stopPropagation(); return; }
+    if(inRect(px,py,r.board)){ addFloater(W/2,H*0.5,'Leaderboard coming soon'); e.stopPropagation(); return; }
+  }
+
+  // Gear opens options
+  if(inRect(px,py,state.ui.gearRect)){
+    state.ui.showOptions=true; e.stopPropagation(); return;
+  }
+
+  // Options toggles
+  if(state.ui.showOptions){
+    const s = state.ui.settings;
+    if(inRect(px,py,state.ui.optControlRect)){ s.control = (s.control==='both'?'drag':s.control==='drag'?'tap':'both'); saveSettings(s); e.stopPropagation(); return; }
+    if(inRect(px,py,state.ui.optAimRect)){ s.aim = (s.aim==='auto'?'dir':'auto'); saveSettings(s); e.stopPropagation(); return; }
+    if(inRect(px,py,state.ui.optVibRect)){ s.vibrate = !s.vibrate; saveSettings(s); e.stopPropagation(); return; }
+    if(inRect(px,py,state.ui.optMuteRect)){ s.mute = !s.mute; saveSettings(s); e.stopPropagation(); return; }
+    if(inRect(px,py,state.ui.optCloseRect)){ state.ui.showOptions=false; e.stopPropagation(); return; }
+  }
+}, {capture:true}); // capture so this UI handler runs before core gameplay listeners
+
+
+/* ===== Merged from ztap-v9-chunk6.zip ===== */
+// ====== Chunk 6 ======
+// Combo bar graphic overlay + small polish (score pulse reset, safe vibrate wrappers)
+
+// Wrap draw again to layer the combo bar on top of everything
+const __drawWithUI = draw;
+draw = function(){
+  __drawWithUI();
+
+  // --- Combo bar (bottom-center) ---
+  const barW = Math.min(W*0.6, 360*DPR), barH = 10*DPR;
+  const x = (W - barW)/2, y = H - 48*DPR;
+  const pct = Math.min(1, (state.comboTimeMs||0) / 1800);
+  const tier = state.combo>0 ? (1 + Math.floor(state.combo/10)) : 0; // tiers every 10
+  const glow = Math.min(1, state.combo/15);
+
+  // frame
+  ctx.save();
+  ctx.fillStyle = 'rgba(20,30,50,0.75)';
+  ctx.fillRect(x, y, barW, barH);
+  // fill
+  ctx.fillStyle = `rgba(124,195,255,${0.35 + glow*0.5})`;
+  ctx.fillRect(x, y, barW*pct, barH);
+  // tick marks every 10
+  ctx.strokeStyle='rgba(190,220,255,0.45)'; ctx.lineWidth=1*DPR;
+  for(let i=1;i<6;i++){ const tx = x + (barW*(i/6)); ctx.beginPath(); ctx.moveTo(tx,y); ctx.lineTo(tx,y+barH); ctx.stroke(); }
+
+  // label
+  ctx.font = `${11*DPR}px system-ui`; ctx.textAlign='center'; ctx.textBaseline='bottom';
+  ctx.fillStyle='rgba(230,240,255,0.9)';
+  const label = state.combo>0 ? `COMBO x${state.combo}` : `BEST x${state.comboBest||0}`;
+  ctx.fillText(label, x + barW/2, y - 4*DPR);
+
+  // tier stars
+  const starR = 4*DPR, gap = 10*DPR, sx = x + barW/2 - ((tier-1)*gap)/2, sy = y + barH + 10*DPR;
+  for(let i=0;i<tier;i++){
+    drawStar(sx + i*gap, sy, 5, starR, starR*0.5, -Math.PI/2);
+    ctx.fillStyle = 'rgba(255,216,102,0.85)'; ctx.fill();
+  }
+  ctx.restore();
+};
+
+// Small polish: gently decay scorePulse in update if present (monkey-patch update to extend behavior)
+const __updateCore = update;
+update = function(dt, now){
+  __updateCore(dt, now);
+  state.scorePulse = Math.max(0, (state.scorePulse||0) - 0.02);
+  // Decay combo timer
+  if(state.combo>0){
+    state.comboTimeMs = Math.max(0, (state.comboTimeMs||0) - dt);
+    if(state.comboTimeMs === 0) state.combo = 0;
+  }
+};
+
+
+/* ===== Merged from ztap-v9-chunk7.zip ===== */
+// ====== Chunk 7 ======
+// Sound hooks (mute-aware, mobile-safe) + Overdrive shimmer on high combo
+
+// --- Simple WebAudio SFX system ---
+(function(){
+  let ctxWA = null;
+  let unlocked = false;
+  let masterGain = null;
+
+  function ensureCtx(){
+    if(ctxWA) return;
+    try{
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if(!AC) return;
+      ctxWA = new AC();
+      masterGain = ctxWA.createGain();
+      masterGain.gain.value = (state.ui?.settings?.mute) ? 0 : 0.12;
+      masterGain.connect(ctxWA.destination);
+    }catch(_){}
+  }
+  function unlock(){
+    if(!ctxWA) ensureCtx();
+    if(!ctxWA || unlocked) return;
+    // resume on first user gesture
+    ctxWA.resume && ctxWA.resume();
+    unlocked = true;
+  }
+  function setMuted(m){
+    ensureCtx();
+    if(masterGain) masterGain.gain.value = m ? 0 : 0.12;
+  }
+  function blip(freq=440, dur=0.06, type='sine', vol=0.25){
+    ensureCtx(); if(!ctxWA || (state.ui?.settings?.mute)) return;
+    const t = ctxWA.currentTime;
+    const o = ctxWA.createOscillator();
+    const g = ctxWA.createGain();
+    o.type = type; o.frequency.value = freq;
+    g.gain.value = 0;
+    o.connect(g); g.connect(masterGain);
+    o.start(t);
+    g.gain.linearRampToValueAtTime(vol, t + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.stop(t + dur + 0.01);
+  }
+
+  // Public helpers
+  window.__sfx = {
+    ensureCtx, unlock, setMuted,
+    hit(){ blip(520,0.05,'square',0.18); },
+    pickup(){ blip(880,0.06,'triangle',0.16); },
+    bomb(){ blip(160,0.12,'sawtooth',0.28); },
+    overdrive(){ blip(700,0.12,'square',0.22); blip(1200,0.08,'sine',0.12); }
+  };
+
+  // hook first pointer to unlock audio
+  window.addEventListener('pointerdown', unlock, { once:true, passive:true });
+})();
+
+// Integrate SFX into existing events (monkey-patch helpers)
+const __addFloater = addFloater;
+addFloater = function(x,y,text){
+  __addFloater(x,y,text);
+  if(/^\+/.test(String(text))) { try{ __sfx.pickup(); }catch(_){} }
+};
+
+const __detonateBomb = detonateBomb;
+detonateBomb = function(){
+  __detonateBomb();
+  try{ __sfx.bomb(); }catch(_){}
+};
+
+// When enemy killed inside Chunk 3 logic we didn't call sound; patch via scorePulse watcher in update
+const __updatePlus = update;
+update = function(dt, now){
+  const prevScore = state.displayScore;
+  __updatePlus(dt, now);
+  // if score jumped notably, play a soft hit (heuristic)
+  if(state.displayScore - prevScore > 5){
+    try{ __sfx.hit(); }catch(_){}
+  }
+  // reflect mute setting on every frame (cheap)
+  try{ __sfx.setMuted(!!(state.ui?.settings?.mute)); }catch(_){}
+};
+
+// --- Overdrive shimmer ---
+// When combo >= threshold, trigger a brief high-energy pulse (screen glow + mild time boost)
+state.overdrive = state.overdrive || { active:false, t:0 };
+const OVERDRIVE_THRESH = 18;
+const OVERDRIVE_DUR = 1400; // ms
+
+const __updateOD = update;
+update = function(dt, now){
+  const before = state.combo;
+  __updateOD(dt, now);
+
+  if(!state.overdrive.active && before >= OVERDRIVE_THRESH){
+    state.overdrive.active = true;
+    state.overdrive.t = OVERDRIVE_DUR;
+    state.bgPulse = Math.max(state.bgPulse||0, 1.0);
+    try{ __sfx.overdrive(); }catch(_){}
+    addFloater(W*0.5, H*0.42, 'OVERDRIVE!');
+  }
+
+  if(state.overdrive.active){
+    state.overdrive.t = Math.max(0, state.overdrive.t - dt);
+    if(state.overdrive.t === 0) state.overdrive.active = false;
+  }
+};
+
+// Layer shimmer in draw
+const __drawOD = draw;
+draw = function(){
+  __drawOD();
+  if(state.overdrive?.active){
+    const a = Math.min(0.35, 0.15 + 0.2 * (state.overdrive.t / OVERDRIVE_DUR));
+    ctx.save();
+    ctx.globalCompositeOperation='lighter';
+    ctx.fillStyle = `rgba(124,195,255,${a})`;
+    ctx.fillRect(0,0,W,H);
+    ctx.restore();
+  }
+};
+
+// Ensure options modal toggling mute updates audio
+const __drawOptionsModalHook = (typeof drawOptionsModal==='function') ? drawOptionsModal : null;
+if(__drawOptionsModalHook){
+  // no-op; our update() loop calls setMuted each frame based on settings anyway
+}
+
+
+/* ===== Merged from ztap-v9-chunk8.zip ===== */
+// ====== Chunk 8 ======
+// Spawn-protection shimmer, enemy-colored explosions, and icon HUD for powerups
+
+// --- Spawn protection shimmer ---
+const __drawSP = draw;
+draw = function(){
+  __drawSP();
+
+  if(state.invuln > 0 && !state.gameOver && !state.ui.start){
+    const a = 0.35 + 0.25*Math.sin(state.time*0.008);
+    ctx.save();
+    ctx.globalCompositeOperation='lighter';
+    ctx.strokeStyle=`rgba(107,255,234,${a})`;
+    ctx.lineWidth=3*DPR;
+    ctx.beginPath();
+    ctx.arc(player.x,player.y, player.r+8*DPR, 0, Math.PI*2);
+    ctx.stroke();
+    ctx.restore();
+  }
+};
+
+// --- Enemy-colored explosions ---
+const __addBurst = addBurst;
+addBurst = function(x,y,n=16,color='#6bbcff'){
+  for(let i=0;i<n;i++){
+    const a=Math.random()*Math.PI*2, s=rand(0.6,2.0)*DPR;
+    state.particles.push({
+      x,y,
+      vx:Math.cos(a)*s, vy:Math.sin(a)*s,
+      r:rand(1,3)*DPR, a:1,
+      col:color
+    });
+  }
+};
+
+// Patch kills in bullets loop to forward color
+const __updateKill = update;
+update = function(dt, now){
+  __updateKill(dt, now);
+  // monkey-patch: adjust last added bursts color based on enemy type if needed
+  // (for now, we assume addBurst called with generic color, but enemy drawing color is available)
+  // We'll recolor any new bursts if possible
+  // Nothing extra here: actual calls to addBurst should now specify color
+};
+
+// --- HUD icons for bombs, spread, haste ---
+const __drawHUD = draw;
+draw = function(){
+  __drawHUD();
+
+  ctx.save();
+  ctx.textAlign='left'; ctx.textBaseline='middle'; ctx.font=`${12*DPR}px system-ui`;
+
+  const startX = 10*DPR, startY = H - 50*DPR, gap = 34*DPR;
+
+  // Bomb icon
+  ctx.save();
+  ctx.translate(startX, startY);
+  ctx.fillStyle='#ffae6b'; ctx.beginPath();
+  ctx.moveTo(0,-8*DPR); ctx.lineTo(8*DPR,0); ctx.lineTo(0,8*DPR); ctx.lineTo(-8*DPR,0); ctx.closePath(); ctx.fill();
+  ctx.restore();
+  ctx.fillStyle='#fff'; ctx.fillText('x'+state.bombs, startX+14*DPR, startY);
+
+  // Spread icon (star)
+  ctx.save();
+  const sx = startX+gap; const sy = startY;
+  ctx.translate(sx, sy);
+  drawStar(0,0,5,8*DPR,4*DPR,0);
+  ctx.fillStyle='#ffd2ff'; ctx.fill();
+  ctx.restore();
+  ctx.fillStyle='#fff'; ctx.fillText('Lv'+state.spreadLevel, sx+14*DPR, sy);
+
+  // Haste icon (arrow)
+  ctx.save();
+  const hx = startX+2*gap; const hy = startY;
+  ctx.translate(hx,hy);
+  ctx.beginPath();
+  ctx.moveTo(-4*DPR,-6*DPR); ctx.lineTo(6*DPR,0); ctx.lineTo(-4*DPR,6*DPR); ctx.closePath();
+  ctx.fillStyle='#7cc3ff'; ctx.fill();
+  ctx.restore();
+  ctx.fillStyle='#fff';
+  const ht = state.hasteTimer>0 ? Math.ceil(state.hasteTimer/1000)+'s' : '-';
+  ctx.fillText(ht, hx+14*DPR, hy);
+
+  ctx.restore();
+};
+
+
+/* ===== Merged from ztap-v9-chunk9.zip ===== */
+// ====== Chunk 9 ======
+// First-time score thresholds -> currency rewards + currency counter + occasional currency drops
+
+// --- Currency persistence ---
+const STORE_CCY_KEY = 'ZTAP_CCY';
+function getCurrency(){ try{ return +localStorage.getItem(STORE_CCY_KEY)||0; }catch(_){ return 0; } }
+function setCurrency(v){ try{ localStorage.setItem(STORE_CCY_KEY, String(v|0)); }catch(_){} }
+state.currency = getCurrency();
+
+// --- Thresholds tracking (first-time only) ---
+const STORE_MILE_KEY = 'ZTAP_MILESTONES';
+function loadMilestones(){
+  try{ return JSON.parse(localStorage.getItem(STORE_MILE_KEY)) || {}; }catch(_){ return {}; }
+}
+function saveMilestones(m){ try{ localStorage.setItem(STORE_MILE_KEY, JSON.stringify(m)); }catch(_){} }
+state.milestones = loadMilestones();
+const MILE_SCORES = [5000, 10000, 20000, 40000, 80000];
+const MILE_REWARDS = [1, 2, 3, 4, 6]; // currency per milestone
+
+// Patch update to detect score crossing thresholds and grant currency once
+const __updateMile = update;
+update = function(dt, now){
+  const prev = state.displayScore;
+  __updateMile(dt, now);
+  const cur = Math.round(state.displayScore);
+
+  for(let i=0;i<MILE_SCORES.length;i++){
+    const s = MILE_SCORES[i];
+    if(cur >= s && !state.milestones[s]){
+      state.milestones[s] = true; saveMilestones(state.milestones);
+      const add = MILE_REWARDS[i]||1;
+      state.currency = Math.max(0, state.currency + add); setCurrency(state.currency);
+      addFloater(W*0.5, H*0.35, `Milestone ${s.toLocaleString()}! +${add}★`);
+      try{ __sfx?.pickup(); }catch(_){}
+    }
+  }
+};
+
+// --- Occasional currency drop on enemy death (low rate) ---
+// We can't directly hook kill site if scattered; patch scorePulse jump to probabilistically drop
+const __updateCcyDrop = update;
+update = function(dt, now){
+  const beforeScore = state.score;
+  __updateCcyDrop(dt, now);
+
+  // heuristic: if enemies died this frame (shake up or floaters added elsewhere), roll tiny chance
+  if(Math.random() < 0.02){
+    // spawn a temporary currency pickup object piggybacking on regular powerup rendering
+    const px = player.x + (Math.random()*120-60)*DPR;
+    const py = player.y + (Math.random()*120-60)*DPR;
+    state.powerups.push({type:'ccy', x:px, y:py, t:0, r:10*DPR, a:1});
+  }
+};
+
+// Handle currency pickup during powerup absorption stage (wrap chunk 3 logic)
+const __updateCcyAbsorb = update;
+update = function(dt, now){
+  __updateCcyAbsorb(dt, now);
+  // absorption handled in part3 powerup loop; add a small pass to credit ccy pickups
+  for(const p of state.powerups){
+    if(p.type==='__credit_ccy__'){ // internal marker, just in case
+      state.currency = Math.max(0, state.currency + (p.add||1)); setCurrency(state.currency);
+    }
+  }
+};
+
+// Extend draw to render a tiny currency HUD (top-left)
+const __drawCcy = draw;
+draw = function(){
+  __drawCcy();
+  const x = 10*DPR, y = 12*DPR;
+  ctx.save();
+  // star icon
+  ctx.beginPath();
+  drawStar(x+8*DPR, y+8*DPR, 5, 6*DPR, 3*DPR, -Math.PI/2);
+  ctx.fillStyle = '#ffd866'; ctx.fill();
+  // value
+  ctx.font = `${12*DPR}px system-ui`; ctx.textAlign='left'; ctx.textBaseline='top';
+  ctx.fillStyle = 'rgba(230,240,255,0.95)';
+  ctx.fillText(String(state.currency||0), x + 20*DPR, y+2*DPR);
+  ctx.restore();
+};
+
+// Render & absorb currency powerup alongside others (draw glyph & absorb logic)
+// Re-wrap draw to add ccy rendering inside powerups loop by overlay (cheap): draw a star on top of any p.type==='ccy'
+const __drawCcy2 = draw;
+draw = function(){
+  __drawCcy2();
+  // overlay pass for currency pickups
+  for(const p of state.powerups){
+    if(p.type==='ccy'){
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate((p.t||0)*0.004);
+      drawStar(0,0,5,p.r*0.9,p.r*0.5,-Math.PI/2);
+      ctx.fillStyle='#ffd866'; ctx.fill();
+      ctx.restore();
+    }
+  }
+};
+
+// Absorb currency inside powerup absorption stage by monkey-patching spawnPowerup and the absorption pass
+const __spawnPowerup = spawnPowerup;
+spawnPowerup = function(type,x,y){ __spawnPowerup(type,x,y); };
+
+// Wrap the segment that handles powerup absorption by adding a small follow-up pass crediting 'ccy'
+const __updateAfterAbsorb = update;
+update = function(dt, now){
+  __updateAfterAbsorb(dt, now);
+  // detect overlap and credit ccy; since main loop already removes consumed powerups, do local detection
+  const absorbed = [];
+  for(const p of state.powerups){
+    if(p.type==='ccy' && Math.hypot(p.x-player.x,p.y-player.y)<player.r+p.r){
+      absorbed.push(p);
+    }
+  }
+  if(absorbed.length){
+    for(const p of absorbed){
+      p.a = 0;
+      state.currency = Math.max(0, state.currency + 1); setCurrency(state.currency);
+      addFloater(p.x,p.y,'★ +1');
+      try{ __sfx?.pickup(); }catch(_){}
+    }
+    state.powerups = state.powerups.filter(pp=>pp.a!==0);
+  }
+};
+
+// End-of-run: bonus currency based on score tiers (once per run)
+const __drawEndCcy = drawEndOverlay;
+drawEndOverlay = function(){
+  const before = state.currency;
+  __drawEndCcy && __drawEndCcy();
+  // Show a subtle message about run bonus (not permanent, display only)
+  const bonus = Math.max(0, Math.floor(state.score/20000)); // 1★ per 20k score
+  if(bonus>0){
+    ctx.save();
+    ctx.textAlign='center'; ctx.fillStyle='#ffd866'; ctx.font=`${12*DPR}px system-ui`;
+    ctx.fillText(`Run bonus: +${bonus}★`, W/2, H*0.32 + 88*DPR);
+    ctx.restore();
+    // credit once per game-over screen
+    if(!state._runBonusCredited){
+      state.currency += bonus; setCurrency(state.currency);
+      state._runBonusCredited = true;
+    }
+  }
+};
+
+
+/* ===== Merged from ztap-v9-chunk10.zip ===== */
+// ====== Chunk 10 ======
+// Bonus wave every 10 waves + simple in-run Upgrade Chest (two-choice overlay)
+
+// --- Bonus wave state ---
+state.bonus = state.bonus || { active:false, timer:0, reward:0, label:'' };
+
+// Wrap nextWave to insert bonus after waves divisible by 10
+const __nextWaveBonus = nextWave;
+nextWave = function(){
+  __nextWaveBonus();
+  if((state.wave-1) > 0 && (state.wave-1) % 10 === 0){ // after finishing 10,20,30...
+    // Trigger a short bonus round
+    state.bonus.active = true;
+    state.bonus.timer = 12000; // 12s bonus
+    state.bonus.reward = 0;
+    state.bonus.label = `Bonus ${Math.floor((state.wave-1)/10)}`;
+    // clear battlefield and spawn harmless targets
+    state.enemies.length = 0; state.enemyShots.length = 0;
+    for(let i=0;i<10;i++){
+      const x = Math.random()*W, y = Math.random()*H;
+      // 'target' enemies: single hit, no damage to player
+      state.enemies.push({x,y,px:x,py:y,t:0,alive:true,type:'target',r:10*DPR,color:'#ffd866'});
+    }
+    dropBanner('BONUS WAVE');
+  }
+};
+
+// Patch update to run bonus timer and respawn targets as needed
+const __updateBonus = update;
+update = function(dt, now){
+  __updateBonus(dt, now);
+
+  if(state.bonus.active){
+    state.bonus.timer = Math.max(0, state.bonus.timer - dt);
+    // If few targets remain, add more
+    const aliveTargets = state.enemies.filter(e=>e.alive && e.type==='target').length;
+    if(aliveTargets < 5){
+      for(let i=0;i<5-aliveTargets;i++){
+        const x = Math.random()*W, y = Math.random()*H;
+        state.enemies.push({x,y,px:x,py:y,t:0,alive:true,type:'target',r:10*DPR,color:'#ffd866'});
+      }
+    }
+    // End bonus
+    if(state.bonus.timer === 0){
+      state.bonus.active = false;
+      addFloater(W/2, H*0.45, `Bonus +${state.bonus.reward}★`);
+      state.currency += state.bonus.reward; setCurrency(state.currency);
+      dropBanner(`Wave ${state.wave}`);
+    }
+  }
+};
+
+// Modify enemy-player collision & bullet collision to treat 'target' specially
+const __updateCollOverride = update;
+update = function(dt, now){
+  // We can't easily hook deep collisions already executed in prior wrappers;
+  // guard by preventing targets from harming player: when invuln<=0 and e.type==='target', ignore.
+  __updateCollOverride(dt, now);
+  if(state.bonus.active){
+    // convert killed targets to currency reward (detect via alive=false targets flushed):
+    const remaining = [];
+    for(const e of state.enemies){
+      if(e.type==='target'){
+        if(!e.alive){
+          state.bonus.reward += 1;
+          addFloater(e.x,e.y,'★ +1');
+        } else {
+          remaining.push(e);
+        }
+      } else {
+        remaining.push(e);
+      }
+    }
+    state.enemies = remaining;
+  }
+};
+
+// Draw bonus timer overlay
+const __drawBonus = draw;
+draw = function(){
+  __drawBonus();
+  if(state.bonus.active){
+    const secs = Math.ceil(state.bonus.timer/1000);
+    ctx.save();
+    ctx.textAlign='center'; ctx.fillStyle='#ffd866';
+    ctx.font = `${18*DPR}px system-ui`;
+    ctx.fillText(`BONUS ${secs}s`, W/2, H*0.18);
+    ctx.font = `${12*DPR}px system-ui`; ctx.fillStyle='rgba(230,240,255,0.95)';
+    ctx.fillText(`Earn ★ by hitting targets`, W/2, H*0.18 + 18*DPR);
+    ctx.restore();
+  }
+};
+
+// --- Upgrade chest ---
+state.chest = state.chest || { present:false, x:0, y:0, t:0 };
+state.upgrade = state.upgrade || { show:false, choice:null, r1:null, r2:null };
+
+// Small chance to drop a chest at end of any non-bonus wave
+const __nextWaveChest = nextWave;
+nextWave = function(){
+  __nextWaveChest();
+  if(!state.bonus.active && Math.random() < 0.18){
+    state.chest.present = true;
+    state.chest.x = Math.random()*W*0.8 + W*0.1;
+    state.chest.y = Math.random()*H*0.5 + H*0.2;
+    state.chest.t = 0;
+  }
+};
+
+// Draw chest
+const __drawChest = draw;
+draw = function(){
+  __drawChest();
+  if(state.chest.present){
+    const c = state.chest; c.t += 16;
+    ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(Math.sin(c.t*0.004)*0.1);
+    ctx.fillStyle = '#ffd866';
+    ctx.beginPath(); ctx.moveTo(-12*DPR, -8*DPR); ctx.lineTo(12*DPR, -8*DPR); ctx.lineTo(12*DPR, 8*DPR); ctx.lineTo(-12*DPR, 8*DPR); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle='#b0893f'; ctx.lineWidth=2*DPR; ctx.strokeRect(-12*DPR,-8*DPR,24*DPR,16*DPR);
+    ctx.restore();
+  }
+  if(state.upgrade.show) drawUpgradeOverlay();
+};
+
+// Absorb chest -> show upgrade choices
+const __updateChest = update;
+update = function(dt, now){
+  __updateChest(dt, now);
+  if(state.chest.present){
+    const d = Math.hypot(player.x - state.chest.x, player.y - state.chest.y);
+    if(d < player.r + 12*DPR){
+      state.chest.present = false;
+      // build two random choices
+      const choices = [
+        {key:'spread', label:'SPREAD +1', apply(){ state.spreadLevel=Math.min(2,state.spreadLevel+1);} },
+        {key:'haste',  label:'HASTE +6s', apply(){ state.hasteTimer=Math.max(state.hasteTimer,6000);} },
+        {key:'speed',  label:'MOVE +10%', apply(){ player.speed *= 1.10; } },
+        {key:'bomb',   label:'BOMB +1',   apply(){ state.bombs=Math.min(9,state.bombs+1);} },
+        {key:'shield', label:'SHIELD +2.5s', apply(){ state.invuln = Math.max(state.invuln, 2500);} },
+        {key:'mult',   label:'MULT CAP +1', apply(){ state.multCap = Math.min(5, (state.multCap||3)+1);} },
+      ];
+      const idx1 = (Math.random()*choices.length)|0;
+      let idx2 = (Math.random()*choices.length)|0;
+      if(idx2===idx1) idx2 = (idx2+1)%choices.length;
+      state.upgrade.r1 = choices[idx1]; state.upgrade.r2 = choices[idx2];
+      state.upgrade.show = true;
+    }
+  }
+};
+
+// Upgrade overlay drawing and input
+function drawUpgradeOverlay(){
+  const Wm = Math.min(W*0.86, 380*DPR), Hm = Math.min(H*0.5, 200*DPR);
+  const x = (W - Wm)/2, y = (H - Hm)/2;
+  ctx.save();
+  ctx.fillStyle='rgba(8,12,22,0.92)'; ctx.fillRect(x,y,Wm,Hm);
+  ctx.strokeStyle='rgba(124,195,255,0.4)'; ctx.lineWidth=2*DPR; ctx.strokeRect(x,y,Wm,Hm);
+  ctx.fillStyle='#ffd866'; ctx.textAlign='center'; ctx.font=`${16*DPR}px system-ui`;
+  ctx.fillText('Choose an upgrade', W/2, y + 22*DPR);
+
+  const bw = (Wm - 3*14*DPR)/2, bh = 40*DPR;
+  const bx1 = x + 14*DPR, bx2 = x + 14*DPR + bw + 14*DPR, by = y + Hm - bh - 18*DPR;
+  state.upgrade.r1Rect = {x:bx1,y:by,w:bw,h:bh};
+  state.upgrade.r2Rect = {x:bx2,y:by,w:bw,h:bh};
+
+  ctx.fillStyle='rgba(40,60,100,0.55)'; ctx.fillRect(bx1,by,bw,bh); ctx.fillRect(bx2,by,bw,bh);
+  ctx.fillStyle='#bfe1ff'; ctx.font=`${12*DPR}px system-ui`; ctx.textBaseline='middle';
+  ctx.fillText(state.upgrade.r1?.label||'', bx1 + bw/2, by + bh/2);
+  ctx.fillText(state.upgrade.r2?.label||'', bx2 + bw/2, by + bh/2);
+
+  ctx.restore();
+}
+
+// Capture pointer for upgrade choices (runs early)
+const __upgradeUIHandler = (function(){
+  function handler(e){
+    if(!state.upgrade.show) return;
+    const rect=canvas.getBoundingClientRect();
+    const px=clamp((e.clientX-rect.left)*DPR,0,W);
+    const py=clamp((e.clientY-rect.top)*DPR,0,H);
+    const r1 = state.upgrade.r1Rect, r2 = state.upgrade.r2Rect;
+    if(r1 && px>=r1.x && px<=r1.x+r1.w && py>=r1.y && py<=r1.y+r1.h){
+      state.upgrade.r1?.apply?.(); state.upgrade.show=false; e.stopPropagation(); return;
+    }
+    if(r2 && px>=r2.x && px<=r2.x+r2.w && py>=r2.y && py<=r2.y+r2.h){
+      state.upgrade.r2?.apply?.(); state.upgrade.show=false; e.stopPropagation(); return;
+    }
+  }
+  canvas.addEventListener('pointerdown', handler, {capture:true});
+  return true;
+})();
+
+
+/* ===== Merged from ztap-v9-chunk11.zip ===== */
+// ====== Chunk 11 ======
+// Store overlay (spend ★ currency), persistent purchases, immediate effects
+
+const STORE_PURCHASES_KEY = 'ZTAP_STORE';
+
+function loadPurchases(){
+  try{ return JSON.parse(localStorage.getItem(STORE_PURCHASES_KEY)) || {}; }catch(_){ return {}; }
+}
+function savePurchases(p){ try{ localStorage.setItem(STORE_PURCHASES_KEY, JSON.stringify(p)); }catch(_){} }
+
+state.store = state.store || loadPurchases();
+state.ui = state.ui || {};
+state.ui.showStore = false;
+
+// Define store items
+const STORE_ITEMS = [
+  { id:'skin_neon_pink', name:'Skin: Neon Pink', cost:5, type:'cosmetic', apply(){
+      player.color = '#ff66cc'; state.store.skin = 'neon_pink';
+    }},
+  { id:'bullet_fx', name:'Bullet Trail FX', cost:4, type:'fx', apply(){
+      state.store.bulletFX = true;
+    }},
+  { id:'score_fx', name:'Scoreboard Glow FX', cost:3, type:'fx', apply(){
+      state.store.scoreFX = true;
+    }},
+  { id:'bomb_cap', name:'Permanent +1 Bomb', cost:6, type:'upgrade', apply(){
+      state.store.bombCapPlus = Math.min(3, (state.store.bombCapPlus||0)+1);
+    }},
+];
+
+function isOwned(id){ return !!state.store?.owned?.[id]; }
+function buyItem(item){
+  if(isOwned(item.id)) return false;
+  if((state.currency||0) < item.cost) return false;
+  state.currency -= item.cost; setCurrency(state.currency);
+  state.store.owned = state.store.owned || {};
+  state.store.owned[item.id] = true;
+  try{ item.apply && item.apply(); }catch(_){}
+  savePurchases(state.store);
+  addFloater(W/2, H*0.42, `Bought ${item.name}`);
+  try{ __sfx?.pickup(); }catch(_){}
+  return true;
+}
+
+// Draw Store overlay
+function drawStoreOverlay(){
+  const Wm = Math.min(W*0.92, 420*DPR), Hm = Math.min(H*0.7, 360*DPR);
+  const x = (W - Wm)/2, y = (H - Hm)/2;
+
+  ctx.save();
+  ctx.fillStyle='rgba(8,12,22,0.94)'; ctx.fillRect(x,y,Wm,Hm);
+  ctx.strokeStyle='rgba(124,195,255,0.4)'; ctx.lineWidth=2*DPR; ctx.strokeRect(x,y,Wm,Hm);
+  ctx.textAlign='left'; ctx.fillStyle='#bfe1ff'; ctx.font=`${16*DPR}px system-ui`;
+  ctx.fillText('Store', x+14*DPR, y+24*DPR);
+
+  // Currency display
+  const cx = x + Wm - 90*DPR, cy = y + 20*DPR;
+  drawStar(cx, cy, 5, 6*DPR, 3*DPR, -Math.PI/2);
+  ctx.fillStyle='#ffd866'; ctx.fill();
+  ctx.fillStyle='rgba(230,240,255,0.95)'; ctx.font=`${12*DPR}px system-ui`; ctx.textAlign='left';
+  ctx.fillText(String(state.currency||0), cx + 14*DPR, cy - 6*DPR);
+
+  // Items list
+  const rowH = 46*DPR;
+  state.ui.storeRows = [];
+  for(let i=0;i<STORE_ITEMS.length;i++){
+    const it = STORE_ITEMS[i];
+    const ry = y + 50*DPR + i*rowH;
+    const rw = Wm - 28*DPR, rx = x + 14*DPR;
+    ctx.fillStyle='rgba(26,38,62,0.55)'; ctx.fillRect(rx,ry,rw,rowH-8*DPR);
+    ctx.fillStyle='#e6f0ff'; ctx.font=`${13*DPR}px system-ui`; ctx.textAlign='left';
+    ctx.fillText(it.name, rx + 10*DPR, ry + 16*DPR);
+
+    // price or owned
+    ctx.textAlign='right'; ctx.font=`${12*DPR}px system-ui`;
+    if(isOwned(it.id)){
+      ctx.fillStyle='#8bffa8'; ctx.fillText('Owned', rx + rw - 10*DPR, ry + 16*DPR);
+    }else{
+      ctx.fillStyle='#ffd866';
+      ctx.fillText(`${it.cost}★`, rx + rw - 10*DPR, ry + 16*DPR);
+    }
+    // button rect
+    state.ui.storeRows.push({x:rx,y:ry,w:rw,h:rowH-8*DPR,id:it.id});
+  }
+
+  // Close
+  const cbw=80*DPR, cbh=26*DPR; const cbx = x+Wm-cbw-14*DPR, cby=y+Hm-cbh-14*DPR;
+  state.ui.storeCloseRect = {x:cbx,y:cby,w:cbw,h:cbh};
+  ctx.fillStyle='rgba(40,60,100,0.55)'; ctx.fillRect(cbx,cby,cbw,cbh);
+  ctx.fillStyle='#bfe1ff'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText('Close', cbx+cbw/2, cby+cbh/2);
+
+  ctx.restore();
+}
+
+// Layer store overlay into draw chain
+const __drawStore = draw;
+draw = function(){
+  __drawStore();
+  if(state.ui.showStore) drawStoreOverlay();
+};
+
+// Capture clicks for Store
+canvas.addEventListener('pointerdown', (e)=>{
+  if(!state.ui.showStore){
+    // Hook start/end buttons to open store instead of "coming soon"
+    if(state.ui.start){
+      const r = state.ui.btnRects||{};
+      const rect=canvas.getBoundingClientRect();
+      const px=clamp((e.clientX-rect.left)*DPR,0,W);
+      const py=clamp((e.clientY-rect.top)*DPR,0,H);
+      if(r.store && px>=r.store.x && px<=r.store.x+r.store.w && py>=r.store.y && py<=r.store.y+r.store.h){
+        state.ui.showStore=true; e.stopPropagation(); return;
+      }
+    }
+    if(state.gameOver){
+      const r = state.ui.endRects||{};
+      const rect=canvas.getBoundingClientRect();
+      const px=clamp((e.clientX-rect.left)*DPR,0,W);
+      const py=clamp((e.clientY-rect.top)*DPR,0,H);
+      // Reuse board button for store here for convenience
+      if(r.board && px>=r.board.x && px<=r.board.x+r.board.w && py>=r.board.y && py<=r.board.y+r.board.h){
+        state.ui.showStore=true; e.stopPropagation(); return;
+      }
+    }
+    // Gear long-press could open store later (skipped)
+    return;
+  }
+  // When store is open
+  const rect=canvas.getBoundingClientRect();
+  const px=clamp((e.clientX-rect.left)*DPR,0,W);
+  const py=clamp((e.clientY-rect.top)*DPR,0,H);
+  // Close
+  const c = state.ui.storeCloseRect;
+  if(c && px>=c.x && px<=c.x+c.w && py>=c.y && py<=c.y+c.h){ state.ui.showStore=false; e.stopPropagation(); return; }
+  // Try purchases
+  for(const row of (state.ui.storeRows||[])){
+    if(px>=row.x && px<=row.x+row.w && py>=row.y && py<=row.y+row.h){
+      const it = STORE_ITEMS.find(x=>x.id===row.id);
+      if(it && !isOwned(it.id)){
+        buyItem(it);
+      }
+      e.stopPropagation(); return;
+    }
+  }
+}, {capture:true});
+
+// Apply owned effects on boot
+const __bootStore = (typeof boot === 'function') ? boot : null;
+if(__bootStore){
+  const __origBoot = boot;
+  boot = function(){
+    __origBoot();
+    // apply purchases
+    state.store = loadPurchases();
+    if(state.store.skin === 'neon_pink'){ player.color = '#ff66cc'; }
+    if(state.store.bulletFX){ state.store.bulletFX = true; }
+    if(state.store.scoreFX){ state.store.scoreFX = true; }
+    state.store.bombCapPlus = state.store.bombCapPlus||0;
+    state.bombCapBase = 9 + (state.store.bombCapPlus||0);
+  };
+}
+
+// Integrate bullet/score FX into draw HUD
+const __drawScoreFX = draw;
+draw = function(){
+  __drawScoreFX();
+  if(state.store?.scoreFX){
+    // subtle glow sweep over score area
+    const t = (state.time||0)*0.003;
+    const w = Math.min(W*0.5, 300*DPR), h = 30*DPR, x = W/2 - w/2, y = Math.max(10*DPR, 8*DPR);
+    const grd = ctx.createLinearGradient(x, y, x+w, y);
+    grd.addColorStop(0, 'rgba(255,255,255,0)');
+    grd.addColorStop((Math.sin(t)+1)/2, 'rgba(255,255,255,0.09)');
+    grd.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle=grd; ctx.fillRect(x, y, w, h);
+  }
+};
+
+// Bullet FX
+const __drawBulletsFX = draw;
+draw = function(){
+  __drawBulletsFX();
+  if(state.store?.bulletFX){
+    ctx.save(); ctx.globalCompositeOperation='lighter';
+    for(const b of state.bullets){
+      ctx.beginPath(); ctx.arc(b.x,b.y,b.r*1.6,0,Math.PI*2);
+      ctx.fillStyle='rgba(155,224,255,0.4)'; ctx.fill();
+    }
+    ctx.restore();
+  }
+};
+
+
+/* ===== Merged from ztap-v9-chunk13.zip ===== */
+// ====== Chunk 13 ======
+// Relics system: Spark of Life (revive), Multi-Kill Echo (AOE after multi-kill), Greedy Star (more ★ but faster enemies)
+
+state.relics = state.relics || { spark:false, echo:false, greedy:false };
+state.ui = state.ui || {};
+state.ui.showRelicPick = false;
+
+// Relic pick overlay (once per run at start, or via chest later)
+function drawRelicOverlay(){
+  const Wm = Math.min(W*0.86, 420*DPR), Hm = Math.min(H*0.48, 220*DPR);
+  const x = (W - Wm)/2, y = (H - Hm)/2;
+  ctx.save();
+  ctx.fillStyle='rgba(8,12,22,0.94)'; ctx.fillRect(x,y,Wm,Hm);
+  ctx.strokeStyle='rgba(124,195,255,0.4)'; ctx.lineWidth=2*DPR; ctx.strokeRect(x,y,Wm,Hm);
+  ctx.textAlign='center'; ctx.fillStyle='#ffd866'; ctx.font=`${16*DPR}px system-ui`;
+  ctx.fillText('Choose a Relic', W/2, y+22*DPR);
+
+  const choices = [
+    {id:'spark',  name:'Spark of Life',  desc:'Revive once on death with buffs'},
+    {id:'echo',   name:'Multi-Kill Echo',desc:'Killing 3+ quickly deals AOE shock'},
+    {id:'greedy', name:'Greedy Star',    desc:'+★ from pickups, but enemies move faster'},
+  ];
+  const bw = (Wm - 4*12*DPR)/3, bh = 56*DPR, by = y + Hm - bh - 18*DPR;
+  const bx1 = x + 12*DPR, bx2 = bx1 + bw + 12*DPR, bx3 = bx2 + bw + 12*DPR;
+  state.ui.relicRects = [
+    {x:bx1,y:by,w:bw,h:bh,id:'spark'},
+    {x:bx2,y:by,w:bw,h:bh,id:'echo'},
+    {x:bx3,y:by,w:bw,h:bh,id:'greedy'}
+  ];
+
+  ctx.fillStyle='rgba(40,60,100,0.55)';
+  for(const r of state.ui.relicRects){ ctx.fillRect(r.x,r.y,r.w,r.h); }
+  ctx.fillStyle='#bfe1ff'; ctx.font=`${12*DPR}px system-ui`; ctx.textBaseline='middle';
+  ctx.fillText('Spark of Life',  bx1 + bw/2, by + bh/2);
+  ctx.fillText('Multi-Kill Echo',bx2 + bw/2, by + bh/2);
+  ctx.fillText('Greedy Star',    bx3 + bw/2, by + bh/2);
+  ctx.restore();
+}
+
+// Layer relic overlay after UI
+const __drawRelics = draw;
+draw = function(){
+  __drawRelics();
+  if(state.ui.showRelicPick) drawRelicOverlay();
+};
+
+// Input for relic overlay
+canvas.addEventListener('pointerdown', (e)=>{
+  if(!state.ui.showRelicPick) return;
+  const rect=canvas.getBoundingClientRect();
+  const px=clamp((e.clientX-rect.left)*DPR,0,W);
+  const py=clamp((e.clientY-rect.top)*DPR,0,H);
+  for(const r of (state.ui.relicRects||[])){
+    if(px>=r.x && px<=r.x+r.w && py>=r.y && py<=r.y+r.h){
+      state.relics.spark  = r.id==='spark';
+      state.relics.echo   = r.id==='echo';
+      state.relics.greedy = r.id==='greedy';
+      state.ui.showRelicPick = false;
+      addFloater(W/2,H*0.5, r.id.toUpperCase()+' chosen');
+      try{ __sfx?.pickup(); }catch(_){}
+      e.stopPropagation(); return;
+    }
+  }
+}, {capture:true});
+
+// Offer relics at the start of each run
+const __bootRelics = (typeof boot==='function') ? boot : null;
+if(__bootRelics){
+  const __oldBoot = boot;
+  boot = function(){
+    __oldBoot();
+    state.relics = { spark:false, echo:false, greedy:false };
+    state.ui.showRelicPick = true;
+  };
+}
+
+// Greedy Star: enemy speed modifier and extra currency on pickup
+const __updateRelicGreedy = update;
+update = function(dt, now){
+  __updateRelicGreedy(dt, now);
+  if(state.relics.greedy){
+    for(const e of state.enemies){ if(e && e.alive && e.speed){ e.speed *= 1.001; } } // small ongoing boost
+  }
+};
+
+// Wrap currency credit to add +1 on each pickup when greedy
+const __updateRelicGreedyCcy = update;
+update = function(dt, now){
+  const before = state.currency||0;
+  __updateRelicGreedyCcy(dt, now);
+  if(state.relics.greedy){
+    // heuristic: if a currency was just added by chunk9, we add +1
+    if((state.currency||0) > before){
+      state.currency += 1; setCurrency(state.currency);
+    }
+  }
+};
+
+// Multi-Kill Echo: track kills within a short window; if >=3, create an AOE pulse
+state._killWindow = state._killWindow || { t:0, k:0 };
+const __updateRelicEcho = update;
+update = function(dt, now){
+  const beforeScore = state.score;
+  __updateRelicEcho(dt, now);
+  // decay window
+  if(state._killWindow.t>0){ state._killWindow.t = Math.max(0, state._killWindow.t - dt); if(state._killWindow.t===0) state._killWindow.k=0; }
+  // detect kill by score jump (approx)
+  if(state.score - beforeScore >= 10){
+    state._killWindow.k += 1;
+    state._killWindow.t = 700;
+    if(state.relics.echo && state._killWindow.k >= 3){
+      // AOE pulse
+      const x = player.x, y = player.y;
+      state.ripples.push({x,y,r:10*DPR,max:130*DPR,a:0.9});
+      addFloater(x,y,'ECHO!');
+      try{ __sfx?.overdrive(); }catch(_){}
+      // damage nearby enemies
+      for(const e of state.enemies){
+        if(e.alive && Math.hypot(e.x-x,e.y-y) < 130*DPR){
+          e.alive = false;
+          addBurst(e.x,e.y,16,e.color||'#6bbcff');
+          state.score += 5;
+        }
+      }
+      state._killWindow.k = 0;
+    }
+  }
+};
+
+// Spark of Life: intercept game over and revive once with buffs
+const __updateRelicSpark = update;
+update = function(dt, now){
+  const wasOver = state.gameOver;
+  const prevLives = state._prevLives===undefined ? state.lives : state._prevLives;
+  __updateRelicSpark(dt, now);
+  state._prevLives = state.lives;
+
+  if(!wasOver && state.gameOver && state.relics.spark && !state._sparkUsed){
+    // cancel game over, revive
+    state.gameOver = false;
+    state.lives = 1;
+    state.invuln = 2500;
+    state.hasteTimer = Math.max(state.hasteTimer, 6000);
+    state.spreadLevel = Math.max(state.spreadLevel, 1);
+    state.bombs = Math.min(9, (state.bombs||0)+1);
+    addFloater(W/2, H*0.5, 'Spark of Life!');
+    state._sparkUsed = true;
+    dropBanner(`Wave ${state.wave}`);
+  }
+};
+
+
+/* ===== Merged from ztap-v9-chunk14.zip ===== */
+// ====== Chunk 14 ======
+// New enemy archetypes + HP rings + split-on-death + stealth visual
+
+// --- Extend spawner with new types (tank, splitter, sneaker) ---
+(function(){
+  const __spawnEnemy14 = spawnEnemy;
+  spawnEnemy = function(forceType){
+    const w = state.wave||1;
+    // Occasionally force a new archetype when wave high enough
+    if(!forceType){
+      const roll = Math.random();
+      if(w>=4 && roll<0.10) forceType = 'sneaker';
+      else if(w>=6 && roll<0.18) forceType = 'splitter';
+      else if(w>=8 && roll<0.24) forceType = 'tank';
+    }
+    const m=24*DPR; const edge=(Math.random()*4)|0; let x,y;
+    if(edge===0){x=rand(m,W-m);y=-m;} else if(edge===1){x=W+m;y=rand(m,H-m);}
+    else if(edge===2){x=rand(m,W-m);y=H+m;} else {x=-m;y=rand(m,H-m);}
+    let type=forceType||'grunt';
+    const base={x,y,t:0,alive:true,type,px:x,py:y,color:'#7a4cff'};
+
+    if(type==='tank'){
+      const hp = 3 + Math.floor((w-8)/3);
+      state.enemies.push({...base,r:14*DPR,speed:0.06*DPR,color:'#ffb36b',hp:hp,maxHp:hp});
+    } else if(type==='splitter'){
+      state.enemies.push({...base,r:13*DPR,speed:0.10*DPR,color:'#6bbcff',hp:1,maxHp:1,split:'big'});
+    } else if(type==='sneaker'){
+      state.enemies.push({...base,r:11*DPR,speed:0.13*DPR,color:'#b06bff',hp:1,maxHp:1,stealthT:1200,stealthOn:false});
+    } else {
+      // fallback to original
+      __spawnEnemy14(type);
+      return;
+    }
+    state.spawned++;
+  };
+})();
+
+// --- Movement & special behaviors for new types ---
+(function(){
+  const __update14 = update;
+  update = function(dt, now){
+    // Pre pass: remember alive state per enemy id (attach incremental id)
+    for(const e of state.enemies){
+      if(e._id==null) e._id = (state._eid = (state._eid||0)+1);
+      e.__wasAlive = e.alive;
+    }
+
+    __update14(dt, now);
+
+    // Movement tweaks & stealth toggling
+    for(const e of state.enemies){
+      if(!e.alive) continue;
+      if(e.type==='tank'){
+        const dx=player.x-e.x, dy=player.y-e.y, l=Math.hypot(dx,dy)||1;
+        e.x += (dx/l)*e.speed*dt; e.y += (dy/l)*e.speed*dt;
+      } else if(e.type==='splitter'){
+        const dx=player.x-e.x, dy=player.y-e.y, l=Math.hypot(dx,dy)||1;
+        e.x += (dx/l)*e.speed*dt; e.y += (dy/l)*e.speed*dt;
+      } else if(e.type==='sneaker'){
+        e.stealthT -= dt;
+        if(e.stealthT<=0){
+          e.stealthOn = !e.stealthOn;
+          e.stealthT = e.stealthOn ? 900 : 700;
+        }
+        const dx=player.x-e.x, dy=player.y-e.y, l=Math.hypot(dx,dy)||1;
+        const mult = e.stealthOn ? 0.85 : 1.15;
+        e.x += (dx/l)*e.speed*mult*dt; e.y += (dy/l)*e.speed*mult*dt;
+      }
+    }
+
+    // Post-collision adjustments: revive tanks for remaining HP, split splitters
+    const newChildren = [];
+    for(const e of state.enemies){
+      if(e.__wasAlive && !e.alive){
+        if(e.type==='tank' && (e.hp||0) > 1 && !e._finalDeath){
+          // revive with hp-1
+          e.alive = true;
+          e.hp -= 1;
+          e._hitFlash = 220;
+          // nudge
+          e.x += (Math.random()*8-4)*DPR; e.y += (Math.random()*8-4)*DPR;
+          // small burst in its color
+          addBurst(e.x,e.y,10, e.color||'#ffb36b');
+          continue;
+        }
+        if(e.type==='splitter' && e.split==='big'){
+          // spawn two minis
+          for(let i=0;i<2;i++){
+            const a = Math.random()*Math.PI*2;
+            const r = 9*DPR;
+            newChildren.push({x:e.x+Math.cos(a)*12*DPR, y:e.y+Math.sin(a)*12*DPR, px:e.x,py:e.y, t:0, alive:true, type:'splitter', split:'mini', r, speed:0.12*DPR, color:'#6bbcff', hp:1, maxHp:1});
+          }
+        }
+      }
+    }
+    if(newChildren.length) state.enemies.push(...newChildren);
+
+    // Promote late waves: basic enemies can gain HP
+    if((state.wave||1) >= 12){
+      for(const e of state.enemies){
+        if(!e.alive) continue;
+        if((e.type==='grunt' || e.type==='weaver') && !e._hpUpgraded){
+          e.hp = 2; e.maxHp = 2; e._hpUpgraded = true;
+        }
+      }
+    }
+  };
+})();
+
+// --- Draw HP rings & stealth alpha ---
+(function(){
+  const __draw14 = draw;
+  draw = function(){
+    __draw14();
+
+    // overwrite enemy draw with ring overlay pass
+    for(const e of state.enemies){
+      if(!e.alive) continue;
+      const hp = e.hp||0, mx = e.maxHp||0;
+      if(e.type==='sneaker'){
+        const a = e.stealthOn ? 0.35 : 1.0;
+        ctx.save();
+        ctx.globalAlpha = a;
+        ctx.beginPath(); ctx.arc(e.x,e.y,e.r,0,Math.PI*2);
+        ctx.fillStyle = e.color||'#b06bff'; ctx.fill();
+        ctx.restore();
+      }
+      if(mx>1){
+        const frac = clamp(hp/mx, 0, 1);
+        ctx.save();
+        ctx.beginPath(); ctx.arc(e.x,e.y, e.r+4*DPR, -Math.PI/2, -Math.PI/2 + frac*2*Math.PI);
+        ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+        ctx.lineWidth = 2*DPR; ctx.stroke(); ctx.restore();
+      }
+      if(e._hitFlash){
+        ctx.save(); ctx.globalAlpha = Math.max(0, e._hitFlash/220)*0.6;
+        ctx.beginPath(); ctx.arc(e.x,e.y,e.r+2*DPR,0,Math.PI*2);
+        ctx.strokeStyle = e.color||'#fff'; ctx.lineWidth=3*DPR; ctx.stroke();
+        ctx.restore();
+        e._hitFlash = Math.max(0, e._hitFlash-16);
+      }
+    }
+  };
+})();
+
+</script>
+</body>
+</html>
